@@ -438,6 +438,8 @@ class Shield:
         self.reveal_rect = None    # (x,y,w,h) screen rect picked with F10 - stays uncovered
         self._selecting = False    # a Selective Reveal drag-selection is currently on screen
         self._excluded_hwnds = set()  # hwnds currently set to WDA_EXCLUDEFROMCAPTURE
+        self._exclude_failed = set()  # hwnds Windows refused to exclude - these get blurred instead
+        self.exclude_fallback = 0     # how many windows are blurred because exclusion was refused
         self.tray = None           # assigned by main() once the tray icon exists
         self.hook_ok = False       # set by install_hotkeys() - False means F8/F9/F10 do nothing
         self.update_info = None    # (tag, url) once a background check finds a newer GitHub release
@@ -564,10 +566,13 @@ class Shield:
         win.focus_force()
 
     def _set_capture_exclude(self, hwnd, on):
+        """Returns True only if Windows actually applied the change. SetWindowDisplayAffinity
+        works only on windows owned by the calling process - for WhatsApp or any other app's
+        window it fails with ERROR_ACCESS_DENIED, so callers must not assume it worked."""
         try:
-            user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE if on else WDA_NONE)
+            return bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE if on else WDA_NONE))
         except Exception:
-            pass
+            return False
 
     def release_all(self):
         """Full cleanup - called on app exit so nothing is left muted/excluded/blurred."""
@@ -650,7 +655,9 @@ class Shield:
             for hwnd in list(self._excluded_hwnds):
                 self._set_capture_exclude(hwnd, False)
             self._excluded_hwnds.clear()
+            self._exclude_failed.clear()
             self.covered = 0
+            self.exclude_fallback = 0
             return
 
         wins = list_windows(self.skip)
@@ -667,17 +674,24 @@ class Shield:
 
         # Capture-exclude mode: the window stays visible to you, Windows hides it from most
         # screen-capture APIs for the other side - no blur overlay needed on these windows.
+        # Windows refuses this for any window owned by another process (WhatsApp, Telegram,
+        # browsers...), so every window it refuses falls back to the normal blur overlay -
+        # otherwise turning this option on would silently leave the window fully exposed.
         desired_excluded = {h for h, _, _ in targets} if capture_exclude else set()
+        self._exclude_failed &= desired_excluded
         for hwnd in list(self._excluded_hwnds):
             if hwnd not in desired_excluded:
                 self._set_capture_exclude(hwnd, False)
                 self._excluded_hwnds.discard(hwnd)
         for hwnd in desired_excluded:
-            if hwnd not in self._excluded_hwnds:
-                self._set_capture_exclude(hwnd, True)
-                self._excluded_hwnds.add(hwnd)
+            if hwnd not in self._excluded_hwnds and hwnd not in self._exclude_failed:
+                if self._set_capture_exclude(hwnd, True):
+                    self._excluded_hwnds.add(hwnd)
+                else:
+                    self._exclude_failed.add(hwnd)
 
-        blur_targets = [] if capture_exclude else targets
+        blur_targets = [t for t in targets if t[0] not in self._excluded_hwnds]
+        self.exclude_fallback = len(self._exclude_failed)
         spot_hwnds = {s.hwnd for spots in self.spots.values() for s in spots}
         seen = set()
         for hwnd, title, exe in blur_targets:
@@ -907,7 +921,10 @@ def run_ui(root, shield, background):
             color, title, detail = AMBER, "Peeking", "Visible to you and anyone sharing"
         elif shield.reveal_rect is not None:
             color, title, detail = AMBER, "Showing a selected area", "Press F10 again to re-cover it"
-        elif shield.cfg.get("capture_exclude", False):
+        elif shield.cfg.get("capture_exclude", False) and shield.exclude_fallback:
+            color, title, detail = GREEN, "Protected", (f"Blurring {shield.exclude_fallback} window(s) - "
+                                                        "Windows won't hide these from sharing")
+        elif shield.cfg.get("capture_exclude", False) and shield._excluded_hwnds:
             color, title, detail = GREEN, "Protected", "Visible to you, hidden from sharing (best-effort)"
         elif shield.covered:
             color, title, detail = GREEN, "Protected", f"Blurring {shield.covered} window(s)"
