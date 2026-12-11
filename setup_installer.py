@@ -12,7 +12,7 @@ import sys
 
 APP_NAME = "Husnexa Share Shield"
 APP_ID = "HusnexaShareShield"
-VERSION = "4.1.0"
+from version import VERSION  # noqa: E402 - same number as the app, shown under Installed apps
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + APP_ID
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 NO_WINDOW = 0x08000000
