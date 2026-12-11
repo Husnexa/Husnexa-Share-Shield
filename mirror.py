@@ -106,6 +106,7 @@ PM_REMOVE = 0x1
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SWP_ASYNCWINDOWPOS = 0x1, 0x2, 0x10, 0x40, 0x4000
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 FPS = 30
+FAIL_GRACE = 0.5   # seconds a copy keeps its last frame when copying the window fails
 CLASS_NAME = "HusnexaShareShieldLiveCopy"
 
 
@@ -141,6 +142,7 @@ class _Copy:
                                  and user32.GetWindowDisplayAffinity(self.hwnd, ctypes.byref(cur))
                                  and cur.value == WDA_EXCLUDEFROMCAPTURE)
         self.ready = False      # a frame is painted and the window may be shown
+        self._fail_since = None
         self._size = None
         self._dc = self._bmp = self._old = None
 
@@ -193,8 +195,15 @@ class _Copy:
             self.hide()
             return
         if not user32.PrintWindow(self.target, self._dc, PW_RENDERFULLCONTENT):
-            self.hide()
+            # A single failed copy (the app is busy redrawing) shouldn't flash the blur at the
+            # user: keep the last frame up briefly. It is still hidden from capture.
+            now = time.perf_counter()
+            if self._fail_since is None:
+                self._fail_since = now
+            if now - self._fail_since > FAIL_GRACE:
+                self.hide()
             return
+        self._fail_since = None
         dst = wt.POINT(fr[0], fr[1])
         size = wt.SIZE(fw, fh)
         src = wt.POINT(fr[0] - wr[0], fr[1] - wr[1])   # skip the invisible resize borders
@@ -248,6 +257,11 @@ class LiveCopyManager:
             flags |= SWP_SHOWWINDOW
         user32.SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, flags)
         return ready
+
+    def copy_for(self, target):
+        """(copy hwnd, ready) for target, or None if it has no copy yet."""
+        with self._lock:
+            return self._info.get(target)
 
     def is_showing(self, target):
         with self._lock:

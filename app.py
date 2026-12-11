@@ -406,10 +406,15 @@ class Spot:
                               WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
         self._strength = None
 
-    def show(self, x, y, w, h, strength, target_hwnd, spot_hwnds):
+    def show(self, x, y, w, h, strength, target_hwnd, spot_hwnds, keep_order=False):
         if self._strength != strength:
             apply_acrylic(self.hwnd, strength)
             self._strength = strength
+        if keep_order:
+            # Already stacked right above the target: only move/resize. Re-inserting it every
+            # tick would briefly put it above the live copy and make the window flicker.
+            user32.SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER)
+            return
         prev = user32.GetWindow(target_hwnd, GW_HWNDPREV)
         while prev and prev in spot_hwnds:
             prev = user32.GetWindow(prev, GW_HWNDPREV)
@@ -564,6 +569,25 @@ class Shield:
         win.bind("<Escape>", lambda e: finish(None))
         win.focus_force()
 
+    @staticmethod
+    def _stacked_in_order(target, spots, copy):
+        """True when the windows right above `target` are exactly its blur panels with the
+        live copy (if it has a painted frame) on top of them - nothing to re-stack then."""
+        expected = {s.hwnd for s in spots}
+        copy_hwnd = None
+        if copy and copy[1]:
+            copy_hwnd = copy[0]
+            if not user32.IsWindowVisible(copy_hwnd):
+                return False   # painted but not shown yet - place() must show it
+            expected.add(copy_hwnd)
+        if not expected:
+            return False
+        above, h = [], user32.GetWindow(target, GW_HWNDPREV)
+        while h and h in expected and len(above) < len(expected):
+            above.append(h)
+            h = user32.GetWindow(h, GW_HWNDPREV)
+        return len(above) == len(expected) and (copy_hwnd is None or above[-1] == copy_hwnd)
+
     def release_all(self):
         """Full cleanup - called on app exit so nothing is left muted/copied/blurred."""
         self._apply_notification_mute(False)
@@ -684,9 +708,11 @@ class Shield:
                 spot_hwnds.add(spots[-1].hwnd)
             while len(spots) > len(rects):
                 spots.pop().destroy()
+            copy = self.live_copy.copy_for(hwnd) if (live and self.live_copy) else None
+            in_order = self._stacked_in_order(hwnd, spots, copy)
             for spot, (x, y, w, h) in zip(spots, rects):
-                spot.show(x, y, w, h, self.cfg.get("blur_strength", 150), hwnd, spot_hwnds)
-            if live and self.live_copy:
+                spot.show(x, y, w, h, self.cfg.get("blur_strength", 150), hwnd, spot_hwnds, keep_order=in_order)
+            if live and self.live_copy and not in_order:
                 # Same slot the blur panels just went into, so the copy lands right above them.
                 prev = user32.GetWindow(hwnd, GW_HWNDPREV)
                 while prev and prev in spot_hwnds:
