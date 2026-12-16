@@ -913,21 +913,32 @@ def run_ui(root, shield, background):
     status_title.pack(side="top", anchor="w", pady=(14, 0))
     status_detail = tk.Label(status_card, text="", font=("Segoe UI", 10), bg=CARD, fg=GREEN, anchor="w")
     status_detail.pack(side="top", anchor="w", pady=(0, 14))
+    # Shown only while the shield is switched off, so that state can't be missed or left on.
+    turn_on = tk.Button(status_card, text="Turn on", bg=ACCENT, fg="white", activebackground="#4a82ff",
+                        activeforeground="white", relief="flat", padx=12, pady=3, cursor="hand2",
+                        font=("Segoe UI", 9, "bold"), command=lambda: toggle_enabled())
 
     # toggle rows
-    def toggle_row(label, get_state, on_click, parent=page):
+    def toggle_row(label, get_state, on_click, parent=page, note=None):
         row = card(parent, pady=(0, 8))
-        tk.Label(row, text=label, bg=CARD, fg=TEXT, font=("Segoe UI", 10)).pack(side="left", padx=14, pady=10)
         sw, redraw = make_toggle(row, tk, get_state, on_click)
         sw.pack(side="right", padx=14, pady=10)
+        text = tk.Frame(row, bg=CARD)
+        text.pack(side="left", fill="x", expand=True, padx=(14, 0), pady=10)
+        tk.Label(text, text=label, bg=CARD, fg=TEXT, font=("Segoe UI", 10), anchor="w").pack(fill="x")
+        if note:
+            tk.Label(text, text=note, bg=CARD, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left",
+                     wraplength=WINDOW_W - 130).pack(fill="x", pady=(2, 0))
         return redraw
 
     redraw_sharing = toggle_row("Sharing mode  (F9)", lambda: shield.cfg.get("sharing_mode", False),
                                  shield.toggle_sharing_mode)
     redraw_peek = toggle_row("Peek  (hold F8)", lambda: shield.paused, shield.toggle_peek)
-    redraw_enabled = toggle_row("Enabled (keep this on)", lambda: shield.cfg["enabled"],
-                                 lambda: (shield.cfg.__setitem__("enabled", not shield.cfg["enabled"]),
-                                         save_settings(shield.cfg)))
+
+    def toggle_enabled():
+        shield.cfg["enabled"] = not shield.cfg["enabled"]
+        save_settings(shield.cfg)
+        shield._update_tray()
 
     def toggle_capture_exclude():
         shield.cfg["capture_exclude"] = not shield.cfg.get("capture_exclude", False)
@@ -1001,6 +1012,8 @@ def run_ui(root, shield, background):
 
     redraw_startup = toggle_row("Start with Windows", startup_enabled, lambda: set_startup(not startup_enabled()),
                                 parent=adv)
+    redraw_enabled = toggle_row("Shield switched on", lambda: shield.cfg["enabled"], toggle_enabled, parent=adv,
+                                note="Keep this on. When it is off nothing is ever blurred and F9 does nothing.")
 
     tk.Label(page, text="Closing this window keeps the app running in the system tray.",
              bg=BG, fg=MUTED2, font=("Segoe UI", 8), justify="center").pack(pady=(6, 0))
@@ -1024,7 +1037,7 @@ def run_ui(root, shield, background):
         if not shield.hook_ok:
             color, title, detail = RED, "Hotkeys unavailable", "F8/F9/F10 won't respond - restart the app"
         elif not shield.cfg["enabled"]:
-            color, title, detail = RED, "Disabled", "Nothing is blurred"
+            color, title, detail = RED, "Shield switched off", "Nothing is blurred, F9 does nothing"
         elif not shield.cfg.get("sharing_mode", False):
             color, title, detail = MUTED2, "Sharing mode off", "Press F9 before you share"
         elif shield.paused:
@@ -1052,6 +1065,10 @@ def run_ui(root, shield, background):
             ring.create_line(34, 18, 18, 34, fill=color, width=3, capstyle="round")
         status_title.config(text=title)
         status_detail.config(text=detail, fg=color)
+        if shield.cfg["enabled"]:
+            turn_on.place_forget()
+        elif not turn_on.winfo_ismapped():
+            turn_on.place(relx=1.0, rely=0.5, x=-14, anchor="e")
 
         was_mapped = update_label.winfo_ismapped()
         if shield.update_info:
@@ -1100,7 +1117,7 @@ def start_tray(shield, root):
                          checked=lambda item: shield.paused),
         pystray.MenuItem("Selective Reveal  (F10)", lambda *_: shield.toggle_reveal_select(),
                          checked=lambda item: shield.reveal_rect is not None),
-        pystray.MenuItem("Enabled", lambda *_: (shield.cfg.__setitem__("enabled", not shield.cfg["enabled"]),
+        pystray.MenuItem("Shield switched on", lambda *_: (shield.cfg.__setitem__("enabled", not shield.cfg["enabled"]),
                                                 save_settings(shield.cfg)),
                          checked=lambda item: shield.cfg["enabled"]),
         pystray.MenuItem("Start with Windows", lambda *_: set_startup(not startup_enabled()),
