@@ -42,6 +42,10 @@ This produces `dist\HusnexaShareShield.exe` (the app) and `dist\HusnexaShareShie
 
 Share Shield enumerates your top-level windows and draws a click-through, acrylic-blurred overlay directly on top of any window matching your private-app list or your browser-tab keyword list, keeping it positioned and sized to match the real window as it moves. A low-level keyboard hook listens for F8/F9/F10, checking Windows' `LLKHF_INJECTED` flag on every keypress so that only genuine physical key presses - never a remote viewer's - can control it.
 
+## Support
+
+Questions, problems or ideas: email **[support@husnexa.pk](mailto:support@husnexa.pk)** or [open an issue](https://github.com/Husnexa/HusnexaShareShield/issues).
+
 ## License
 
 MIT - see [LICENSE](LICENSE).
