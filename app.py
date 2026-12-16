@@ -833,6 +833,10 @@ def blur_sample(w, h):
     return make
 
 
+def windows(n):
+    return f"{n} window" if n == 1 else f"{n} windows"
+
+
 def max_window_height():
     """Tallest the settings window may be: the work area of the screen it opens on, minus room
     for the title bar and a little margin."""
@@ -1211,13 +1215,13 @@ def run_ui(root, shield, background):
         elif shield.reveal_rect is not None:
             color, title, detail = AMBER, "Showing a selected area", "Press F10 again to re-cover it"
         elif shield.cfg.get("capture_exclude", False) and shield.live_copy and shield.live_copy.supported is False:
-            color, title, detail = GREEN, "Protected", (f"Blurring {shield.covered} window(s) - live copy "
+            color, title, detail = GREEN, "Protected", (f"Blurring {windows(shield.covered)} - live copy "
                                                         "needs a newer Windows")
         elif shield.cfg.get("capture_exclude", False) and shield.live_showing:
-            color, title, detail = GREEN, "Protected", (f"{shield.live_showing} window(s) clear for you, "
+            color, title, detail = GREEN, "Protected", (f"{windows(shield.live_showing)} clear for you, "
                                                         "blurred for viewers")
         elif shield.covered:
-            color, title, detail = GREEN, "Protected", f"Blurring {shield.covered} window(s)"
+            color, title, detail = GREEN, "Protected", f"Blurring {windows(shield.covered)}"
         else:
             color, title, detail = GREEN, "Protected", "Nothing private open right now"
         ring.create_oval(4, 4, 48, 48, outline=color, width=3)
