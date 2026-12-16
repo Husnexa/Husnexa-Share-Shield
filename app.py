@@ -334,11 +334,16 @@ def _version_tuple(v):
     return tuple(out)
 
 
+UPDATE_RECHECK = 6 * 3600               # seconds between checks once one has succeeded
+UPDATE_RETRY = (60, 300, 900, 1800)     # waits after 1, 2, 3, 4+ failed checks in a row
+
+
 def check_for_update():
     """Hits GitHub's releases API - a plain network call, so this must only ever run on a
     background thread, never the Tk main thread. Returns (tag, release_url) if the latest
-    GitHub release is newer than this build, else None. Never raises - a failed check (offline,
-    rate-limited, repo renamed) should just mean "no update found", not a crash."""
+    GitHub release is newer than this build, None if this build is up to date, and False if
+    the check itself failed (offline, timed out, rate-limited, repo renamed) - so the caller
+    can try again soon instead of taking a failure for "no update". Never raises."""
     url = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": APP_ID})
@@ -346,11 +351,33 @@ def check_for_update():
             data = json.loads(resp.read().decode("utf-8"))
         tag = data.get("tag_name", "")
         html_url = data.get("html_url") or f"https://github.com/{UPDATE_REPO}/releases/latest"
-        if tag and _version_tuple(tag) > _version_tuple(VERSION):
+        if not tag:
+            return False
+        if _version_tuple(tag) > _version_tuple(VERSION):
             return tag, html_url
+        return None
     except Exception:
-        pass
-    return None
+        return False
+
+
+def update_check_loop(on_update, stop, sleep=None):
+    """Checks for an update at start, then every UPDATE_RECHECK seconds for as long as the app
+    runs (it can stay open for days). A failed check is retried sooner, backing off through
+    UPDATE_RETRY, so one bad moment at startup no longer hides an update until the next
+    restart. on_update(tag, url) is called every time a newer release is found."""
+    sleep = sleep or stop.wait
+    fails = 0
+    while not stop.is_set():
+        result = check_for_update()
+        if result is False:
+            delay = UPDATE_RETRY[min(fails, len(UPDATE_RETRY) - 1)]
+            fails += 1
+        else:
+            fails = 0
+            delay = UPDATE_RECHECK
+            if result:
+                on_update(*result)
+        sleep(delay)
 
 
 def startup_command():
@@ -1086,16 +1113,12 @@ def main():
 
     threading.Thread(target=watch_show_event, daemon=True).start()
 
-    def check_update_bg():
-        # Network call only - never touches Tk/Tcl, so running it on its own thread is safe.
-        # The UI's own 300ms refresh() loop (main thread) just reads shield.update_info.
-        result = check_for_update()
-        if result:
-            shield.update_info = result
-
-    threading.Thread(target=check_update_bg, daemon=True).start()
-
     stop = threading.Event()
+
+    # Network calls only - never touches Tk/Tcl, so running it on its own thread is safe.
+    # The UI's own 300ms refresh() loop (main thread) just reads shield.update_info.
+    threading.Thread(target=update_check_loop, daemon=True,
+                     args=(lambda tag, url: setattr(shield, "update_info", (tag, url)), stop)).start()
 
     # tick() creates/moves/destroys real Tkinter windows (the blur Spots) - Tcl/Tk is not
     # thread-safe, so this must run on the SAME thread as root.mainloop(), scheduled via
