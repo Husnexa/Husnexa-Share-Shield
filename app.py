@@ -897,13 +897,20 @@ def run_ui(root, shield, background):
 
     update_label.bind("<Button-1>", open_update)
 
-    tk.Label(page, text="WhatsApp stays normal until YOU turn Sharing Mode on with F9 -\n"
-                        "then it blurs no matter which tool you share through: Zoom, Meet,\n"
-                        "AnyDesk, RustDesk, FatimaDesk, anything. Hold F8 down to peek at\n"
-                        "everything - let go and it blurs again. F10 lets you drag a box\n"
-                        "over just one chat to show that part only. Only YOUR own keyboard\n"
-                        "can do this - a remote viewer's keys are ignored.",
-             bg=BG, fg=MUTED, font=("Segoe UI", 9), justify="left").pack(fill="x", padx=18, pady=(0, 14))
+    # hotkeys at a glance, instead of a paragraph nobody reads twice
+    keys = tk.Frame(page, bg=BG)
+    keys.pack(fill="x", padx=18, pady=(2, 4))
+    for i, (key, what) in enumerate((("F9", "Sharing mode on / off - blurs private windows"),
+                                     ("F8", "Hold to peek at everything"),
+                                     ("F10", "Show just one area"))):
+        tk.Label(keys, text=key, bg="#232731", fg=TEXT, font=("Consolas", 9, "bold"), width=4).grid(
+            row=i, column=0, sticky="w", pady=2)
+        tk.Label(keys, text=what, bg=BG, fg=MUTED, font=("Segoe UI", 9), anchor="w").grid(
+            row=i, column=1, sticky="w", padx=(10, 0))
+    tk.Label(page, text="Works with Zoom, Meet, AnyDesk and any other tool. Only your own keyboard "
+                        "can use these keys - a remote viewer's are ignored.",
+             bg=BG, fg=MUTED2, font=("Segoe UI", 8), justify="left", anchor="w",
+             wraplength=WINDOW_W - 36).pack(fill="x", padx=18, pady=(2, 14))
 
     # status card: ring icon + two lines of text
     status_card = card(pady=(0, 10))
