@@ -843,7 +843,11 @@ def max_window_height():
 
 def run_ui(root, shield, background):
     import tkinter as tk
+    global WINDOW_W
 
+    # Text grows with Windows' display scaling (125%, 150%...) but pixel sizes don't, so a fixed
+    # 440 px window cut text off at 150%. Scale the width the same way the text scales.
+    WINDOW_W = int(440 * max(1.0, root.winfo_fpixels("1i") / 96))
     root.title(APP_NAME)
     root.geometry(f"{WINDOW_W}x200")
     root.configure(bg=BG)
