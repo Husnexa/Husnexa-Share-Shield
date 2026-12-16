@@ -804,11 +804,23 @@ def make_toggle(parent, tkmod, get_state, on_click, w=34, h=18, label=""):
     return c, redraw
 
 
+WINDOW_W = 440
+SCREEN_HEIGHT_OVERRIDE = None   # tests only: pretend the screen's work area is this tall
+
+
+def max_window_height():
+    """Tallest the settings window may be: the work area of the screen it opens on, minus room
+    for the title bar and a little margin."""
+    if SCREEN_HEIGHT_OVERRIDE:
+        return SCREEN_HEIGHT_OVERRIDE - 60
+    return monitor_work_rect_at_cursor()[3] - 60
+
+
 def run_ui(root, shield, background):
     import tkinter as tk
 
     root.title(APP_NAME)
-    root.geometry("440x200")
+    root.geometry(f"{WINDOW_W}x200")
     root.configure(bg=BG)
     shield.skip.add(root.winfo_id())
 
@@ -820,13 +832,49 @@ def run_ui(root, shield, background):
     if background:
         root.withdraw()
 
-    def card(parent, pady=(0, 10)):
+    # Everything sits on a scrollable page, so the window is never taller than the screen's work
+    # area (short laptop screens, 125%+ scaling) - it scrolls instead of running off the bottom.
+    root.grid_rowconfigure(0, weight=1)
+    root.grid_columnconfigure(0, weight=1)
+    canvas = tk.Canvas(root, bg=BG, highlightthickness=0, bd=0)
+    canvas.grid(row=0, column=0, sticky="nsew")
+    from tkinter import ttk
+    style = ttk.Style(root)
+    style.theme_use("clam")   # the only built-in theme whose scrollbar colours can be changed
+    style.configure("Dark.Vertical.TScrollbar", background="#2a2f38", troughcolor=BG, bordercolor=BG,
+                    lightcolor="#2a2f38", darkcolor="#2a2f38", arrowcolor=MUTED, gripcount=0)
+    style.map("Dark.Vertical.TScrollbar", background=[("active", "#3a404c")])
+    vbar = ttk.Scrollbar(root, orient="vertical", command=canvas.yview, style="Dark.Vertical.TScrollbar")
+    canvas.configure(yscrollcommand=vbar.set)
+    page = tk.Frame(canvas, bg=BG)
+    page_id = canvas.create_window(0, 0, window=page, anchor="nw")
+    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(page_id, width=e.width))
+    page.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+
+    def on_wheel(e):
+        if vbar.winfo_ismapped():
+            canvas.yview_scroll(int(-e.delta / 120), "units")
+
+    root.bind_all("<MouseWheel>", on_wheel)
+
+    def fit_height():
+        root.update_idletasks()
+        want = page.winfo_reqheight()
+        limit = max_window_height()
+        if want > limit:
+            vbar.grid(row=0, column=1, sticky="ns")
+        else:
+            vbar.grid_remove()
+            canvas.yview_moveto(0)
+        root.geometry(f"{WINDOW_W}x{min(want, limit)}")
+
+    def card(parent=page, pady=(0, 10)):
         f = tk.Frame(parent, bg=CARD)
         f.pack(fill="x", padx=18, pady=pady)
         return f
 
     # header: this app's own icon + title
-    header = tk.Frame(root, bg=BG)
+    header = tk.Frame(page, bg=BG)
     header.pack(fill="x", padx=18, pady=(18, 4))
     try:
         from PIL import ImageTk
@@ -840,7 +888,7 @@ def run_ui(root, shield, background):
         _round_rect(badge, 0, 0, 28, 28, 8, fill=ACCENT, outline="")
     tk.Label(header, text=APP_NAME, font=("Segoe UI", 16, "bold"), bg=BG, fg=TEXT).pack(side="left")
 
-    update_label = tk.Label(root, text="", bg=BG, fg=ACCENT, font=("Segoe UI", 9, "underline"),
+    update_label = tk.Label(page, text="", bg=BG, fg=ACCENT, font=("Segoe UI", 9, "underline"),
                             cursor="hand2", anchor="w")
 
     def open_update(_=None):
@@ -849,7 +897,7 @@ def run_ui(root, shield, background):
 
     update_label.bind("<Button-1>", open_update)
 
-    tk.Label(root, text="WhatsApp stays normal until YOU turn Sharing Mode on with F9 -\n"
+    tk.Label(page, text="WhatsApp stays normal until YOU turn Sharing Mode on with F9 -\n"
                         "then it blurs no matter which tool you share through: Zoom, Meet,\n"
                         "AnyDesk, RustDesk, FatimaDesk, anything. Hold F8 down to peek at\n"
                         "everything - let go and it blurs again. F10 lets you drag a box\n"
@@ -858,7 +906,7 @@ def run_ui(root, shield, background):
              bg=BG, fg=MUTED, font=("Segoe UI", 9), justify="left").pack(fill="x", padx=18, pady=(0, 14))
 
     # status card: ring icon + two lines of text
-    status_card = card(root, pady=(0, 10))
+    status_card = card(pady=(0, 10))
     ring = tk.Canvas(status_card, width=52, height=52, bg=CARD, highlightthickness=0)
     ring.pack(side="left", padx=14, pady=14)
     status_title = tk.Label(status_card, text="", font=("Segoe UI", 13, "bold"), bg=CARD, fg=TEXT, anchor="w")
@@ -867,8 +915,8 @@ def run_ui(root, shield, background):
     status_detail.pack(side="top", anchor="w", pady=(0, 14))
 
     # toggle rows
-    def toggle_row(label, get_state, on_click):
-        row = card(root, pady=(0, 8))
+    def toggle_row(label, get_state, on_click, parent=page):
+        row = card(parent, pady=(0, 8))
         tk.Label(row, text=label, bg=CARD, fg=TEXT, font=("Segoe UI", 10)).pack(side="left", padx=14, pady=10)
         sw, redraw = make_toggle(row, tk, get_state, on_click)
         sw.pack(side="right", padx=14, pady=10)
@@ -885,13 +933,35 @@ def run_ui(root, shield, background):
         shield.cfg["capture_exclude"] = not shield.cfg.get("capture_exclude", False)
         save_settings(shield.cfg)
 
-    tk.Label(root, text="EXPERIMENTAL - not guaranteed on every tool", bg=BG, fg=AMBER,
+    tk.Label(page, text="EXPERIMENTAL - not guaranteed on every tool", bg=BG, fg=AMBER,
              font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=18, pady=(2, 2))
     redraw_capture = toggle_row("Live copy: clear for me, blurred for viewers",
                                  lambda: shield.cfg.get("capture_exclude", False), toggle_capture_exclude)
 
+    # Advanced: settings most people set once, folded away so the window stays short.
+    adv_head = tk.Label(page, text="", bg=BG, fg=MUTED, font=("Segoe UI", 10, "bold"),
+                        cursor="hand2", anchor="w", takefocus=1)
+    adv_head.pack(fill="x", padx=18, pady=(6, 8))
+    adv = tk.Frame(page, bg=BG)
+
+    adv_open = [False]
+
+    def toggle_advanced(_=None):
+        adv_open[0] = not adv_open[0]
+        if adv_open[0]:
+            adv.pack(fill="x", after=adv_head)
+        else:
+            adv.pack_forget()
+        adv_head.config(text=("▾  Advanced settings" if adv_open[0] else "▸  Advanced settings"))
+        fit_height()
+
+    adv_head.config(text="▸  Advanced settings")
+    for seq in ("<Button-1>", "<space>", "<Return>"):
+        adv_head.bind(seq, toggle_advanced)
+    root._toggle_advanced = toggle_advanced
+
     # blur strength card
-    strength_card = card(root, pady=(0, 10))
+    strength_card = card(adv, pady=(0, 10))
     tk.Label(strength_card, text="Blur strength", bg=CARD, fg=TEXT, font=("Segoe UI", 10)).pack(
         anchor="w", padx=14, pady=(10, 0))
     strength = tk.Scale(strength_card, from_=80, to=255, orient="horizontal", bg=CARD, fg=TEXT,
@@ -901,7 +971,7 @@ def run_ui(root, shield, background):
     strength.pack(padx=14, pady=(0, 10))
 
     # lists card
-    lists_card = card(root, pady=(0, 10))
+    lists_card = card(adv, pady=(0, 10))
 
     def make_box(label, key):
         tk.Label(lists_card, text=label, bg=CARD, fg=MUTED, anchor="w", font=("Segoe UI", 9)).pack(
@@ -929,12 +999,13 @@ def run_ui(root, shield, background):
     saved = tk.Label(btn_row, text="", bg=CARD, fg=GREEN)
     saved.pack(side="left", padx=10)
 
-    redraw_startup = toggle_row("Start with Windows", startup_enabled, lambda: set_startup(not startup_enabled()))
+    redraw_startup = toggle_row("Start with Windows", startup_enabled, lambda: set_startup(not startup_enabled()),
+                                parent=adv)
 
-    tk.Label(root, text="Closing this window keeps the app running in the system tray.",
+    tk.Label(page, text="Closing this window keeps the app running in the system tray.",
              bg=BG, fg=MUTED2, font=("Segoe UI", 8), justify="center").pack(pady=(6, 0))
 
-    credit = tk.Frame(root, bg=BG)
+    credit = tk.Frame(page, bg=BG)
     credit.pack(pady=(4, 12))
     try:
         from PIL import Image, ImageTk
@@ -994,14 +1065,12 @@ def run_ui(root, shield, background):
         elif was_mapped:
             update_label.pack_forget()
         if shield.update_info is not None and not was_mapped:
-            root.update_idletasks()
-            root.geometry(f"440x{root.winfo_reqheight()}")
+            fit_height()
 
         root.after(300, refresh)
 
     refresh()
-    root.update_idletasks()
-    root.geometry(f"440x{root.winfo_reqheight()}")
+    fit_height()
     return root
 
 
