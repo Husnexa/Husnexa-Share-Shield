@@ -808,6 +808,31 @@ WINDOW_W = 440
 SCREEN_HEIGHT_OVERRIDE = None   # tests only: pretend the screen's work area is this tall
 
 
+def blur_sample(w, h):
+    """Returns make(strength) -> a PhotoImage of a blurred chat snippet under the blur panel's
+    dark tint at that strength, or None if Pillow isn't available."""
+    try:
+        from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
+    except Exception:
+        return None
+    base = Image.new("RGB", (w, h), "#e9edef")
+    d = ImageDraw.Draw(base)
+    try:
+        font = ImageFont.truetype("segoeui.ttf", 13)
+    except Exception:
+        font = ImageFont.load_default()
+    d.rounded_rectangle((8, 6, 190, 34), 8, fill="#d9fdd3")
+    d.text((16, 11), "Ali: see you at 5?", fill="#111b21", font=font)
+    d.rounded_rectangle((w - 170, 6, w - 8, 34), 8, fill="#ffffff")
+    d.text((w - 162, 11), "Bank OTP 4821", fill="#111b21", font=font)
+    blurred = base.filter(ImageFilter.GaussianBlur(5))
+    tint = Image.new("RGB", (w, h), "#101010")
+
+    def make(strength):
+        return ImageTk.PhotoImage(Image.blend(blurred, tint, max(0, min(255, strength)) / 255))
+    return make
+
+
 def max_window_height():
     """Tallest the settings window may be: the work area of the screen it opens on, minus room
     for the title bar and a little margin."""
@@ -1002,11 +1027,29 @@ def run_ui(root, shield, background):
     strength_card = card(adv, pady=(0, 10))
     tk.Label(strength_card, text="Blur strength", bg=CARD, fg=TEXT, font=("Segoe UI", 10)).pack(
         anchor="w", padx=14, pady=(10, 0))
+    # A small sample of what viewers see, instead of a bare number: a blurred chat line under the
+    # same dark tint the blur panel uses (its alpha is the strength).
+    preview = tk.Label(strength_card, bg=CARD, bd=0)
+    preview.pack(padx=14, pady=(6, 0))
+    sample = blur_sample(WINDOW_W - 64, 40)
+
+    def on_strength(v):
+        shield.cfg["blur_strength"] = int(float(v))
+        save_settings(shield.cfg)
+        if sample is not None:
+            root._blur_preview = sample(int(float(v)))
+            preview.config(image=root._blur_preview)
+
     strength = tk.Scale(strength_card, from_=80, to=255, orient="horizontal", bg=CARD, fg=TEXT,
-                        highlightthickness=0, troughcolor="#2a2f38", bd=0, length=380,
-                        command=lambda v: (shield.cfg.__setitem__("blur_strength", int(float(v))), save_settings(shield.cfg)))
+                        highlightthickness=0, troughcolor="#2a2f38", bd=0, length=WINDOW_W - 64,
+                        showvalue=0, command=on_strength)
     strength.set(int(shield.cfg.get("blur_strength", 150)))
-    strength.pack(padx=14, pady=(0, 10))
+    strength.pack(padx=14, pady=(6, 0))
+    ends = tk.Frame(strength_card, bg=CARD)
+    ends.pack(fill="x", padx=14, pady=(0, 10))
+    tk.Label(ends, text="Lighter", bg=CARD, fg=MUTED2, font=("Segoe UI", 8)).pack(side="left")
+    tk.Label(ends, text="Solid cover", bg=CARD, fg=MUTED2, font=("Segoe UI", 8)).pack(side="right")
+    on_strength(strength.get())
 
     # lists card
     lists_card = card(adv, pady=(0, 10))
