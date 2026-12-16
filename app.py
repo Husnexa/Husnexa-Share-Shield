@@ -940,7 +940,26 @@ def run_ui(root, shield, background):
 
     redraw_sharing = toggle_row("Sharing mode  (F9)", lambda: shield.cfg.get("sharing_mode", False),
                                  shield.toggle_sharing_mode)
-    redraw_peek = toggle_row("Peek  (hold F8)", lambda: shield.paused, shield.toggle_peek)
+    # Peek and Selective Reveal as buttons: peek is held, like F8, not switched on and forgotten.
+    actions = tk.Frame(page, bg=BG)
+    actions.pack(fill="x", padx=18, pady=(0, 8))
+    actions.grid_columnconfigure(0, weight=1, uniform="a")
+    actions.grid_columnconfigure(1, weight=1, uniform="a")
+
+    def action_button(col, text):
+        b = tk.Label(actions, text=text, bg=CARD, fg=TEXT, font=("Segoe UI", 9), pady=9, cursor="hand2",
+                     takefocus=1)
+        b.grid(row=0, column=col, sticky="ew", padx=(0, 4) if col == 0 else (4, 0))
+        b.bind("<Enter>", lambda e: b.config(bg="#1d212a"))
+        b.bind("<Leave>", lambda e: b.config(bg=CARD))
+        return b
+
+    peek_btn = action_button(0, "Hold to peek  (F8)")
+    peek_btn.bind("<ButtonPress-1>", lambda e: shield._set_peek(True))
+    peek_btn.bind("<ButtonRelease-1>", lambda e: shield._set_peek(False))
+    reveal_btn = action_button(1, "Show one area  (F10)")
+    for seq in ("<Button-1>", "<space>", "<Return>"):
+        reveal_btn.bind(seq, lambda e: shield.toggle_reveal_select())
 
     def toggle_enabled():
         shield.cfg["enabled"] = not shield.cfg["enabled"]
@@ -1039,8 +1058,11 @@ def run_ui(root, shield, background):
     tk.Label(credit, text=f"By {MAKER}", bg=BG, fg=MUTED2, font=("Segoe UI", 8, "bold")).pack(side="left")
 
     def refresh():
-        for fn in (redraw_sharing, redraw_peek, redraw_enabled, redraw_capture, redraw_startup):
+        for fn in (redraw_sharing, redraw_enabled, redraw_capture, redraw_startup):
             fn()
+        reveal_btn.config(text="Cover the area again  (F10)" if shield.reveal_rect is not None
+                          else "Show one area  (F10)")
+        peek_btn.config(fg=AMBER if shield.paused else TEXT)
         ring.delete("all")
         if not shield.hook_ok:
             color, title, detail = RED, "Hotkeys unavailable", "F8/F9/F10 won't respond - restart the app"
