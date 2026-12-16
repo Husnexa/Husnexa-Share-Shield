@@ -1053,32 +1053,112 @@ def run_ui(root, shield, background):
 
     # lists card
     lists_card = card(adv, pady=(0, 10))
+    saved = tk.Label(lists_card, text="", bg=CARD, fg=GREEN, font=("Segoe UI", 8))
 
-    def make_box(label, key):
-        tk.Label(lists_card, text=label, bg=CARD, fg=MUTED, anchor="w", font=("Segoe UI", 9)).pack(
-            fill="x", padx=14, pady=(10, 0))
-        box = tk.Text(lists_card, height=2, bg="#1d2026", fg=TEXT, insertbackground="white", relief="flat",
-                      font=("Consolas", 9))
-        box.pack(fill="x", padx=14, pady=(2, 0))
-        box.insert("1.0", "\n".join(shield.cfg[key]))
-        return box
-
-    b_titles = make_box("Keywords that mean a browser tab is private:", "private_title_keywords")
-    b_procs = make_box("Programs that are always blurred:", "private_processes")
-
-    def save_lists():
-        shield.cfg["private_title_keywords"] = [l.strip() for l in b_titles.get("1.0", "end").splitlines() if l.strip()]
-        shield.cfg["private_processes"] = [l.strip() for l in b_procs.get("1.0", "end").splitlines() if l.strip()]
-        save_settings(shield.cfg)
+    def flash_saved():
         saved.config(text="Saved")
         root.after(1200, lambda: saved.config(text=""))
 
-    btn_row = tk.Frame(lists_card, bg=CARD)
-    btn_row.pack(fill="x", padx=14, pady=10)
-    tk.Button(btn_row, text="Save lists", command=save_lists, bg="#2a2f38", fg="white", relief="flat",
-             padx=10, pady=3).pack(side="left")
-    saved = tk.Label(btn_row, text="", bg=CARD, fg=GREEN)
-    saved.pack(side="left", padx=10)
+    # Apps: picked from the apps that are open right now, so nobody has to know "WhatsApp.Root.exe".
+    apps_head = tk.Frame(lists_card, bg=CARD)
+    apps_head.pack(fill="x", padx=14, pady=(10, 2))
+    tk.Label(apps_head, text="Apps that are always blurred", bg=CARD, fg=MUTED,
+             font=("Segoe UI", 9)).pack(side="left")
+    saved.pack(in_=apps_head, side="right")
+    apps_box = tk.Frame(lists_card, bg=CARD)
+    apps_box.pack(fill="x", padx=14)
+
+    def set_apps(names):
+        shield.cfg["private_processes"] = names
+        save_settings(shield.cfg)
+        render_apps()
+        flash_saved()
+
+    def render_apps():
+        for c in apps_box.winfo_children():
+            c.destroy()
+        for name in shield.cfg["private_processes"]:
+            row = tk.Frame(apps_box, bg="#1d2026")
+            row.pack(fill="x", pady=1)
+            tk.Label(row, text=name, bg="#1d2026", fg=TEXT, font=("Segoe UI", 9)).pack(side="left", padx=8, pady=3)
+            x = tk.Label(row, text="✕", bg="#1d2026", fg=MUTED, cursor="hand2", font=("Segoe UI", 9))
+            x.pack(side="right", padx=8)
+            x.bind("<Button-1>", lambda e, n=name: set_apps([p for p in shield.cfg["private_processes"] if p != n]))
+        fit_height()
+
+    def pick_app():
+        have = {p.lower() for p in shield.cfg["private_processes"]}
+        # never offer this app itself or parts of Windows (blurring Explorer would cover the desktop)
+        have |= {os.path.basename(sys.executable).lower(), "explorer.exe", "textinputhost.exe",
+                 "applicationframehost.exe", "shellexperiencehost.exe", "systemsettings.exe",
+                 "searchhost.exe", "startmenuexperiencehost.exe"}
+        found = {}
+        for _h, title, exe, _min in list_windows(shield.skip):
+            if exe and exe.lower() not in have and exe.lower() not in found:
+                found[exe.lower()] = (exe, title)
+        top = tk.Toplevel(root, bg=BG)
+        top.title("Add an app")
+        top.transient(root)
+        top.resizable(False, False)
+        tk.Label(top, text="Pick an open app to always blur:", bg=BG, fg=TEXT,
+                 font=("Segoe UI", 10)).pack(anchor="w", padx=14, pady=(12, 6))
+        lb = tk.Listbox(top, bg=CARD, fg=TEXT, selectbackground=ACCENT, relief="flat", height=10, width=48,
+                        font=("Segoe UI", 9), activestyle="none", highlightthickness=0)
+        items = sorted(found.values(), key=lambda v: v[0].lower())
+        for exe, title in items:
+            lb.insert("end", f"{exe}   -   {title[:40]}")
+        lb.pack(padx=14)
+        tk.Label(top, text="Or type a program name (for example Slack.exe):", bg=BG, fg=MUTED,
+                 font=("Segoe UI", 9)).pack(anchor="w", padx=14, pady=(10, 2))
+        entry = tk.Entry(top, bg=CARD, fg=TEXT, insertbackground="white", relief="flat", font=("Segoe UI", 9))
+        entry.pack(fill="x", padx=14, ipady=3)
+
+        def add(_=None):
+            name = entry.get().strip()
+            if not name and lb.curselection():
+                name = items[lb.curselection()[0]][0]
+            if name and name.lower() not in have:
+                set_apps(shield.cfg["private_processes"] + [name])
+            top.destroy()
+
+        lb.bind("<Double-Button-1>", add)
+        entry.bind("<Return>", add)
+        row = tk.Frame(top, bg=BG)
+        row.pack(fill="x", padx=14, pady=12)
+        tk.Button(row, text="Add", command=add, bg=ACCENT, fg="white", relief="flat", padx=14).pack(side="right")
+        tk.Button(row, text="Cancel", command=top.destroy, bg="#2a2f38", fg="white", relief="flat",
+                  padx=10).pack(side="right", padx=8)
+        root._add_app_window = top
+
+    tk.Button(lists_card, text="+  Add an app", command=pick_app, bg="#2a2f38", fg="white", relief="flat",
+              padx=10, pady=3, cursor="hand2").pack(anchor="w", padx=14, pady=(6, 0))
+
+    # Browser keywords: plain text, saved on its own a moment after typing stops.
+    tk.Label(lists_card, text="Browser tabs are blurred when their title has one of these words "
+                              "(one per line):", bg=CARD, fg=MUTED, anchor="w", justify="left",
+             wraplength=WINDOW_W - 90, font=("Segoe UI", 9)).pack(fill="x", padx=14, pady=(12, 2))
+    b_titles = tk.Text(lists_card, height=4, bg="#1d2026", fg=TEXT, insertbackground="white", relief="flat",
+                       font=("Consolas", 9))
+    b_titles.pack(fill="x", padx=14, pady=(0, 12))
+    b_titles.insert("1.0", "\n".join(shield.cfg["private_title_keywords"]))
+    pending = [None]
+
+    def save_keywords(_=None):
+        pending[0] = None
+        words = [l.strip() for l in b_titles.get("1.0", "end").splitlines() if l.strip()]
+        if words != shield.cfg["private_title_keywords"]:
+            shield.cfg["private_title_keywords"] = words
+            save_settings(shield.cfg)
+            flash_saved()
+
+    def keywords_changed(_=None):
+        if pending[0]:
+            root.after_cancel(pending[0])
+        pending[0] = root.after(700, save_keywords)
+
+    b_titles.bind("<KeyRelease>", keywords_changed)
+    b_titles.bind("<FocusOut>", save_keywords)
+    render_apps()
 
     redraw_startup = toggle_row("Start with Windows", startup_enabled, lambda: set_startup(not startup_enabled()),
                                 parent=adv)
