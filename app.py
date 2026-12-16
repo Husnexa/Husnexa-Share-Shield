@@ -944,10 +944,11 @@ def run_ui(root, shield, background):
         shield.cfg["capture_exclude"] = not shield.cfg.get("capture_exclude", False)
         save_settings(shield.cfg)
 
-    tk.Label(page, text="EXPERIMENTAL - not guaranteed on every tool", bg=BG, fg=AMBER,
-             font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=18, pady=(2, 2))
     redraw_capture = toggle_row("Live copy: clear for me, blurred for viewers",
-                                 lambda: shield.cfg.get("capture_exclude", False), toggle_capture_exclude)
+                                 lambda: shield.cfg.get("capture_exclude", False), toggle_capture_exclude,
+                                 note="You keep reading WhatsApp normally while Zoom, Meet, Teams and "
+                                      "AnyDesk see the blur. Needs Windows 10 (2004) or newer - on older "
+                                      "Windows you get the plain blur.")
 
     # Advanced: settings most people set once, folded away so the window stays short.
     adv_head = tk.Label(page, text="", bg=BG, fg=MUTED, font=("Segoe UI", 10, "bold"),
