@@ -913,14 +913,23 @@ def run_ui(root, shield, background):
         _round_rect(badge, 0, 0, 28, 28, 8, fill=ACCENT, outline="")
     tk.Label(header, text=APP_NAME, font=("Segoe UI", 16, "bold"), bg=BG, fg=TEXT).pack(side="left")
 
-    update_label = tk.Label(page, text="", bg=BG, fg=ACCENT, font=("Segoe UI", 9, "underline"),
-                            cursor="hand2", anchor="w")
+    # update bar: a clear blue strip with a Download button, not a small link that's easy to miss
+    update_bar = tk.Frame(page, bg=ACCENT, cursor="hand2")
+    update_text = tk.Label(update_bar, text="", bg=ACCENT, fg="white", font=("Segoe UI", 10, "bold"),
+                           anchor="w", cursor="hand2")
+    update_text.pack(side="left", padx=14, pady=10)
+    update_btn = tk.Label(update_bar, text="Download", bg="white", fg=ACCENT, font=("Segoe UI", 9, "bold"),
+                          padx=12, pady=3, cursor="hand2", takefocus=1)
+    update_btn.pack(side="right", padx=12)
 
     def open_update(_=None):
         if shield.update_info:
             webbrowser.open(shield.update_info[1])
 
-    update_label.bind("<Button-1>", open_update)
+    for w in (update_bar, update_text, update_btn):
+        w.bind("<Button-1>", open_update)
+    update_btn.bind("<Return>", open_update)
+    update_btn.bind("<space>", open_update)
 
     # hotkeys at a glance, instead of a paragraph nobody reads twice
     keys = tk.Frame(page, bg=BG)
@@ -1223,17 +1232,17 @@ def run_ui(root, shield, background):
         elif not turn_on.winfo_ismapped():
             turn_on.place(relx=1.0, rely=0.5, x=-14, anchor="e")
 
-        was_mapped = update_label.winfo_ismapped()
+        was_mapped = update_bar.winfo_ismapped()
         if shield.update_info:
             tag, _url = shield.update_info
-            update_label.config(text=f"Update {tag} available - click to download")
+            update_text.config(text=f"New version {tag} is ready")
             if not was_mapped:
-                update_label.pack(fill="x", padx=18, pady=(0, 10), before=status_card)
+                update_bar.pack(fill="x", padx=18, pady=(4, 10), before=keys)
             if not shield._update_toasted:
                 shield._update_toasted = True
                 shield.show_toast(f"Update available: {tag}", ACCENT)
         elif was_mapped:
-            update_label.pack_forget()
+            update_bar.pack_forget()
         if shield.update_info is not None and not was_mapped:
             fit_height()
 
