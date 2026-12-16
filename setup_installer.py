@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 APP_NAME = "Husnexa Share Shield"
 APP_ID = "HusnexaShareShield"
@@ -33,12 +34,85 @@ def make_shortcut(path, target, workdir):
                    capture_output=True, creationflags=NO_WINDOW)
 
 
+LOG_PATH = os.path.join(os.environ.get("TEMP", os.path.expanduser("~")), APP_ID + "-Setup.log")
+log_on = False   # only silent installs (the in-app update) write the log
+
+
+def log(msg):
+    # never let logging break the install
+    if not log_on:
+        return
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + str(msg) + "\n")
+    except Exception:
+        pass
+
+
+def app_running():
+    # True if any HusnexaShareShield.exe is running (the setup itself is HusnexaShareShield-Setup.exe)
+    try:
+        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {APP_ID}.exe", "/NH", "/FO", "CSV"],
+                             capture_output=True, text=True, creationflags=NO_WINDOW).stdout
+    except Exception:
+        return False
+    return f'"{APP_ID}.exe"'.lower() in out.lower()
+
+
+def wait_for_exit(timeout=15.0, poll=0.25):
+    # wait until the app has really gone; True if it did
+    end = time.monotonic() + timeout
+    while app_running():
+        if time.monotonic() >= end:
+            return False
+        time.sleep(poll)
+    return True
+
+
+def copy_with_retries(src, dest, tries=10, delay=0.75, log=log):
+    # Windows can keep files locked for a moment after a process ends, so try again a few times.
+    # shutil.Error (copytree's collected errors) and PermissionError are both OSError.
+    for attempt in range(1, tries + 1):
+        try:
+            shutil.copytree(src, dest, dirs_exist_ok=True)
+            log(f"copied files (attempt {attempt})")
+            return attempt
+        except OSError as e:
+            log(f"copy attempt {attempt} of {tries} failed: {e}")
+            if attempt == tries:
+                raise
+            time.sleep(delay)
+
+
+def start_app(exe, dest):
+    subprocess.Popen([exe], cwd=dest, creationflags=0x00000008 | 0x00000200)   # detached
+
+
 def install(dest, startup, shortcuts, launch):
     import winreg
     exe = os.path.join(dest, APP_ID + ".exe")
-    # stop a running copy (needed for updates)
+    log(f"install {VERSION} to {dest} (startup={startup}, shortcuts={shortcuts}, launch={launch})")
+    # stop a running copy (needed for updates) and wait until it has really exited
+    was_running = app_running()
+    # taskkill runs even if tasklist saw nothing, in case tasklist itself failed
     subprocess.run(["taskkill", "/F", "/IM", APP_ID + ".exe"], capture_output=True, creationflags=NO_WINDOW)
-    shutil.copytree(payload_dir(), dest, dirs_exist_ok=True)
+    if was_running:
+        log("app was running, stopped it")
+        if not wait_for_exit(15):
+            log("app still running after 15 s, trying the copy anyway")
+        time.sleep(0.5)   # Windows can hold file handles briefly after exit
+    try:
+        copy_with_retries(payload_dir(), dest)
+    except Exception as e:
+        log(f"copy failed: {e}")
+        # don't leave the user with no running app: start the old copy again
+        if (was_running or launch) and os.path.exists(exe):
+            try:
+                start_app(exe, dest)
+                log("started the old app again")
+            except Exception as e2:
+                log(f"could not start the old app: {e2}")
+        raise
 
     if shortcuts:
         start_menu = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs", APP_NAME + ".lnk")
@@ -58,9 +132,11 @@ def install(dest, startup, shortcuts, launch):
         winreg.SetValueEx(k, "NoModify", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(k, "NoRepair", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(k, "EstimatedSize", 0, winreg.REG_DWORD, int(size_kb))
+    log("registry written")
 
     if launch:
-        subprocess.Popen([exe], cwd=dest, creationflags=0x00000008 | 0x00000200)   # detached
+        start_app(exe, dest)
+        log("app started")
     return exe
 
 
@@ -121,7 +197,14 @@ def main():
     ap.add_argument("--no-launch", action="store_true")
     a = ap.parse_args()
     if a.silent:
-        install(a.dir or default_dir(), not a.no_startup, not a.no_shortcuts, not a.no_launch)
+        global log_on
+        log_on = True
+        try:
+            install(a.dir or default_dir(), not a.no_startup, not a.no_shortcuts, not a.no_launch)
+        except Exception as e:
+            log(f"install failed: {e!r}")
+            sys.exit(1)
+        log("install finished")
     else:
         gui()
 

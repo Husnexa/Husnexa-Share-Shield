@@ -29,6 +29,8 @@ import urllib.request
 import webbrowser
 import winreg
 
+import updater
+
 APP_NAME = "Husnexa Share Shield"
 APP_ID = "HusnexaShareShield"
 from version import VERSION  # noqa: E402 - single source shared with setup_installer.py
@@ -340,8 +342,9 @@ UPDATE_RETRY = (60, 300, 900, 1800)     # waits after 1, 2, 3, 4+ failed checks 
 
 def check_for_update():
     """Hits GitHub's releases API - a plain network call, so this must only ever run on a
-    background thread, never the Tk main thread. Returns (tag, release_url) if the latest
-    GitHub release is newer than this build, None if this build is up to date, and False if
+    background thread, never the Tk main thread. Returns (tag, release_url, installer) if the
+    latest GitHub release is newer than this build - installer is (download_url, size) of its
+    Setup.exe, or None if it has none - None if this build is up to date, and False if
     the check itself failed (offline, timed out, rate-limited, repo renamed) - so the caller
     can try again soon instead of taking a failure for "no update". Never raises."""
     url = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
@@ -354,7 +357,7 @@ def check_for_update():
         if not tag:
             return False
         if _version_tuple(tag) > _version_tuple(VERSION):
-            return tag, html_url
+            return tag, html_url, updater.installer_asset(data, UPDATE_REPO)
         return None
     except Exception:
         return False
@@ -364,7 +367,7 @@ def update_check_loop(on_update, stop, sleep=None):
     """Checks for an update at start, then every UPDATE_RECHECK seconds for as long as the app
     runs (it can stay open for days). A failed check is retried sooner, backing off through
     UPDATE_RETRY, so one bad moment at startup no longer hides an update until the next
-    restart. on_update(tag, url) is called every time a newer release is found."""
+    restart. on_update(tag, url, installer) is called every time a newer release is found."""
     sleep = sleep or stop.wait
     fails = 0
     while not stop.is_set():
@@ -473,8 +476,11 @@ class Shield:
         self.live_showing = 0      # private windows whose live copy is on screen right now
         self.tray = None           # assigned by main() once the tray icon exists
         self.hook_ok = False       # set by install_hotkeys() - False means F8/F9/F10 do nothing
-        self.update_info = None    # (tag, url) once a background check finds a newer GitHub release
+        self.update_info = None    # (tag, url, installer) once a background check finds a newer release
         self._update_toasted = False
+        # in-app update: None, ("downloading", fraction), ("ready", path), ("installing",) or ("failed",)
+        self.update_state = None
+        self.closing = False       # set while handing over to the installer - stop protecting
         if self.cfg.get("sharing_mode", False):
             self._apply_notification_mute(True)
 
@@ -615,6 +621,52 @@ class Shield:
             h = user32.GetWindow(h, GW_HWNDPREV)
         return len(above) == len(expected) and (copy_hwnd is None or above[-1] == copy_hwnd)
 
+    def set_update(self, tag, url, installer):
+        """Update-check thread: a newer release was found. A new tag clears a failed attempt."""
+        if self.update_info is None or self.update_info[0] != tag:
+            if self.update_state == ("failed",):
+                self.update_state = None
+        self.update_info = (tag, url, installer)
+
+    def start_update(self):
+        """The Download button: fetch the new installer in the background and run it. Falls back
+        to the release page when that isn't possible (running from source, no installer on the
+        release, or an earlier attempt failed)."""
+        if not self.update_info or (self.update_state and self.update_state[0] in
+                                    ("downloading", "ready", "installing")):
+            return
+        tag, url, installer = self.update_info
+        if not installer or not updater.can_self_update() or self.update_state == ("failed",):
+            webbrowser.open(url)
+            return
+        self.update_state = ("downloading", 0.0)
+
+        def work():
+            try:
+                path = updater.download(installer[0], installer[1], tag,
+                                        lambda f: setattr(self, "update_state", ("downloading", f)), APP_ID)
+                self.update_state = ("ready", path)
+            except Exception:
+                self.update_state = ("failed",)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def finish_update(self):
+        """Tk thread, once the installer is downloaded: undo everything this app changed (muted
+        notifications, blur panels, live copies) before the installer stops it, start the
+        installer, then quit. The installer starts the new version when it's done."""
+        path = self.update_state[1]
+        self.update_state = ("installing",)
+        self.closing = True
+        self.release_all()
+        try:
+            updater.run_installer(path, os.path.dirname(sys.executable), startup_enabled())
+        except Exception:
+            self.closing = False
+            self.update_state = ("failed",)
+            return
+        self.root.after(1500, self.root.destroy)
+
     def release_all(self):
         """Full cleanup - called on app exit so nothing is left muted/copied/blurred."""
         self._apply_notification_mute(False)
@@ -685,6 +737,8 @@ class Shield:
                 pass
 
     def tick(self):
+        if self.closing:
+            return
         active = self.cfg["enabled"] and self.cfg.get("sharing_mode", False) and not self.paused
 
         if not active:
@@ -931,8 +985,7 @@ def run_ui(root, shield, background):
     update_btn.pack(side="right", padx=12)
 
     def open_update(_=None):
-        if shield.update_info:
-            webbrowser.open(shield.update_info[1])
+        shield.start_update()
 
     for w in (update_bar, update_text, update_btn):
         w.bind("<Button-1>", open_update)
@@ -1242,8 +1295,27 @@ def run_ui(root, shield, background):
 
         was_mapped = update_bar.winfo_ismapped()
         if shield.update_info:
-            tag, _url = shield.update_info
-            update_text.config(text=f"New version {tag} is ready")
+            tag = shield.update_info[0]
+            state = shield.update_state
+            if state and state[0] == "ready":
+                shield.finish_update()
+                state = shield.update_state
+            if state and state[0] == "downloading":
+                text, button = f"Downloading {tag}...  {int(state[1] * 100)}%", None
+            elif state and state[0] in ("ready", "installing"):
+                text, button = f"Installing {tag} - the app will restart", None
+            elif state and state[0] == "failed":
+                text, button = "Update didn't download", "Open page"
+            else:
+                text, button = f"New version {tag} is ready", "Update now" if (
+                    shield.update_info[2] and updater.can_self_update()) else "Download"
+            update_text.config(text=text)
+            if button:
+                update_btn.config(text=button)
+                if not update_btn.winfo_ismapped():
+                    update_btn.pack(side="right", padx=12)
+            else:
+                update_btn.pack_forget()
             if not was_mapped:
                 update_bar.pack(fill="x", padx=18, pady=(4, 10), before=keys)
             if not shield._update_toasted:
@@ -1294,8 +1366,8 @@ def start_tray(shield, root):
                          checked=lambda item: startup_enabled()),
         pystray.MenuItem(lambda item: f"Update available: {shield.update_info[0]}"
                          if shield.update_info else "Check for Updates",
-                         lambda *_: webbrowser.open(shield.update_info[1] if shield.update_info
-                                                    else f"https://github.com/{UPDATE_REPO}/releases/latest")),
+                         lambda *_: root.after(0, shield.start_update) if shield.update_info
+                         else webbrowser.open(f"https://github.com/{UPDATE_REPO}/releases/latest")),
         pystray.MenuItem("Quit", quit_app),
     )
     on = shield.cfg.get("sharing_mode", False)
@@ -1374,7 +1446,7 @@ def main():
     # Network calls only - never touches Tk/Tcl, so running it on its own thread is safe.
     # The UI's own 300ms refresh() loop (main thread) just reads shield.update_info.
     threading.Thread(target=update_check_loop, daemon=True,
-                     args=(lambda tag, url: setattr(shield, "update_info", (tag, url)), stop)).start()
+                     args=(shield.set_update, stop)).start()
 
     # tick() creates/moves/destroys real Tkinter windows (the blur Spots) - Tcl/Tk is not
     # thread-safe, so this must run on the SAME thread as root.mainloop(), scheduled via
