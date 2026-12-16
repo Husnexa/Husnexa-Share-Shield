@@ -4,7 +4,7 @@ A small Windows tray app that keeps WhatsApp (and anything else you pick) blurre
 
 | Sharing mode off | Sharing mode on, with live copy | Advanced settings |
 |---|---|---|
-| ![Sharing mode off](screenshots/sharing-off.jpg) | ![Sharing mode on, with live copy](screenshots/sharing-on.jpg) | ![Advanced settings](screenshots/advanced-settings.jpg) |
+| ![Sharing mode off](screenshots/settings-sharing-off.jpg) | ![Sharing mode on, with live copy](screenshots/settings-sharing-on.jpg) | ![Advanced settings](screenshots/settings-advanced.jpg) |
 
 ## Why
 
