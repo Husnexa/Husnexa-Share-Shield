@@ -2,9 +2,9 @@
 
 A small Windows tray app that keeps WhatsApp (and anything else you pick) blurred whenever you're screen sharing or giving remote access - Zoom, Google Meet, AnyDesk, RustDesk, FatimaDesk, or anything else - until **you** choose to show it.
 
-| Sharing mode off | Sharing mode on, with live copy | Advanced settings |
-|---|---|---|
-| ![Sharing mode off](screenshots/settings-sharing-off.jpg) | ![Sharing mode on, with live copy](screenshots/settings-sharing-on.jpg) | ![Advanced settings](screenshots/settings-advanced.jpg) |
+| Sharing mode off | Sharing mode on, with live copy |
+|---|---|
+| ![Sharing mode off](screenshots/settings-sharing-off.jpg) | ![Sharing mode on, with live copy](screenshots/settings-sharing-on.jpg) |
 
 ## Why
 
