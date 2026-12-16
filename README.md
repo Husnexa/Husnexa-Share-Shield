@@ -18,7 +18,7 @@ No code is ever injected into WhatsApp or any other app. Share Shield only draws
 - **Peek, hold to show (F8)** - hold the key down to see everything normally, let go and it blurs again.
 - **Selective Reveal (F10)** - drag a box over just one chat to show only that part, while the rest stays blurred.
 - **Physical-keyboard only** - a remote viewer who has control of your PC (AnyDesk, RustDesk, FatimaDesk) cannot press F8/F9/F10 on their end to unblur anything; only your own physical keyboard works, verified using Windows' own "injected input" flag.
-- **Hide from sharing only, visible to me** *(experimental)* - uses Windows' own capture-exclusion API so a window stays visible to you while most modern screen-capture tools (Zoom/Meet/Teams) show it as hidden. Not guaranteed on every tool, which is why Sharing Mode's blur is the default, reliable protection. Windows only allows this for windows a program owns itself, so for WhatsApp and other apps' windows Share Shield automatically falls back to the blur.
+- **Live copy: clear for me, blurred for viewers** *(experimental)* - the window is blurred as usual, and on top of the blur Share Shield shows you a live copy of it that Windows hides from screen capture. You keep reading and using WhatsApp normally; Meet, Zoom, Teams, AnyDesk and RustDesk see the blur. Windows only lets a program hide its *own* windows from capture, which is why a copy is used instead of the real WhatsApp window. If Windows won't hide the copy (Windows 10 before version 2004), no copy is shown and the plain blur protects you.
 - Runs quietly in the system tray, can start automatically with Windows, and lets you add your own list of apps and browser-tab keywords to protect.
 
 ## Install

@@ -406,10 +406,15 @@ class Spot:
                               WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
         self._strength = None
 
-    def show(self, x, y, w, h, strength, target_hwnd, spot_hwnds):
+    def show(self, x, y, w, h, strength, target_hwnd, spot_hwnds, keep_order=False):
         if self._strength != strength:
             apply_acrylic(self.hwnd, strength)
             self._strength = strength
+        if keep_order:
+            # Already stacked right above the target: only move/resize. Re-inserting it every
+            # tick would briefly put it above the live copy and make the window flicker.
+            user32.SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER)
+            return
         prev = user32.GetWindow(target_hwnd, GW_HWNDPREV)
         while prev and prev in spot_hwnds:
             prev = user32.GetWindow(prev, GW_HWNDPREV)
@@ -437,9 +442,8 @@ class Shield:
         self._muted_notifications = {}  # aumid -> previous Enabled value, while sharing mode is on
         self.reveal_rect = None    # (x,y,w,h) screen rect picked with F10 - stays uncovered
         self._selecting = False    # a Selective Reveal drag-selection is currently on screen
-        self._excluded_hwnds = set()  # hwnds currently set to WDA_EXCLUDEFROMCAPTURE
-        self._exclude_failed = set()  # hwnds Windows refused to exclude - these get blurred instead
-        self.exclude_fallback = 0     # how many windows are blurred because exclusion was refused
+        self.live_copy = None      # mirror.LiveCopyManager, started the first time live copy is on
+        self.live_showing = 0      # private windows whose live copy is on screen right now
         self.tray = None           # assigned by main() once the tray icon exists
         self.hook_ok = False       # set by install_hotkeys() - False means F8/F9/F10 do nothing
         self.update_info = None    # (tag, url) once a background check finds a newer GitHub release
@@ -565,21 +569,31 @@ class Shield:
         win.bind("<Escape>", lambda e: finish(None))
         win.focus_force()
 
-    def _set_capture_exclude(self, hwnd, on):
-        """Returns True only if Windows actually applied the change. SetWindowDisplayAffinity
-        works only on windows owned by the calling process - for WhatsApp or any other app's
-        window it fails with ERROR_ACCESS_DENIED, so callers must not assume it worked."""
-        try:
-            return bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE if on else WDA_NONE))
-        except Exception:
+    @staticmethod
+    def _stacked_in_order(target, spots, copy):
+        """True when the windows right above `target` are exactly its blur panels with the
+        live copy (if it has a painted frame) on top of them - nothing to re-stack then."""
+        expected = {s.hwnd for s in spots}
+        copy_hwnd = None
+        if copy and copy[1]:
+            copy_hwnd = copy[0]
+            if not user32.IsWindowVisible(copy_hwnd):
+                return False   # painted but not shown yet - place() must show it
+            expected.add(copy_hwnd)
+        if not expected:
             return False
+        above, h = [], user32.GetWindow(target, GW_HWNDPREV)
+        while h and h in expected and len(above) < len(expected):
+            above.append(h)
+            h = user32.GetWindow(h, GW_HWNDPREV)
+        return len(above) == len(expected) and (copy_hwnd is None or above[-1] == copy_hwnd)
 
     def release_all(self):
-        """Full cleanup - called on app exit so nothing is left muted/excluded/blurred."""
+        """Full cleanup - called on app exit so nothing is left muted/copied/blurred."""
         self._apply_notification_mute(False)
-        for hwnd in list(self._excluded_hwnds):
-            self._set_capture_exclude(hwnd, False)
-        self._excluded_hwnds.clear()
+        if self.live_copy:
+            self.live_copy.stop()
+            self.live_copy = None
         for spots in list(self.spots.values()):
             for spot in spots:
                 spot.destroy()
@@ -652,12 +666,10 @@ class Shield:
             for hwnd in list(self.spots):
                 for spot in self.spots.pop(hwnd):
                     spot.destroy()
-            for hwnd in list(self._excluded_hwnds):
-                self._set_capture_exclude(hwnd, False)
-            self._excluded_hwnds.clear()
-            self._exclude_failed.clear()
+            if self.live_copy:
+                self.live_copy.set_targets(())
             self.covered = 0
-            self.exclude_fallback = 0
+            self.live_showing = 0
             return
 
         wins = list_windows(self.skip)
@@ -670,31 +682,20 @@ class Shield:
 
         targets = [(h, t, e) for h, t, e, minimized in wins
                   if not minimized and is_private(self.cfg, t, e)]
-        capture_exclude = self.cfg.get("capture_exclude", False)
+        # Live copy ("visible to me, blurred for viewers"): every private window is blurred as
+        # usual - that blur is what screen sharing sees. On top of the blur sits a live copy of
+        # the window that Windows hides from capture, so only the person at the PC sees it.
+        # See mirror.py. Windows won't hide WhatsApp's own window, which is why a copy is used.
+        live = self.cfg.get("capture_exclude", False)
+        if live and self.live_copy is None:
+            from mirror import LiveCopyManager
+            self.live_copy = LiveCopyManager()
+        copy_hwnds = self.live_copy.copy_hwnds() if self.live_copy else set()
+        self.skip |= copy_hwnds
 
-        # Capture-exclude mode: the window stays visible to you, Windows hides it from most
-        # screen-capture APIs for the other side - no blur overlay needed on these windows.
-        # Windows refuses this for any window owned by another process (WhatsApp, Telegram,
-        # browsers...), so every window it refuses falls back to the normal blur overlay -
-        # otherwise turning this option on would silently leave the window fully exposed.
-        desired_excluded = {h for h, _, _ in targets} if capture_exclude else set()
-        self._exclude_failed &= desired_excluded
-        for hwnd in list(self._excluded_hwnds):
-            if hwnd not in desired_excluded:
-                self._set_capture_exclude(hwnd, False)
-                self._excluded_hwnds.discard(hwnd)
-        for hwnd in desired_excluded:
-            if hwnd not in self._excluded_hwnds and hwnd not in self._exclude_failed:
-                if self._set_capture_exclude(hwnd, True):
-                    self._excluded_hwnds.add(hwnd)
-                else:
-                    self._exclude_failed.add(hwnd)
-
-        blur_targets = [t for t in targets if t[0] not in self._excluded_hwnds]
-        self.exclude_fallback = len(self._exclude_failed)
-        spot_hwnds = {s.hwnd for spots in self.spots.values() for s in spots}
+        spot_hwnds = {s.hwnd for spots in self.spots.values() for s in spots} | copy_hwnds
         seen = set()
-        for hwnd, title, exe in blur_targets:
+        for hwnd, title, exe in targets:
             full = frame_rect(hwnd)
             if full[2] < 4 or full[3] < 4:
                 continue
@@ -707,13 +708,24 @@ class Shield:
                 spot_hwnds.add(spots[-1].hwnd)
             while len(spots) > len(rects):
                 spots.pop().destroy()
+            copy = self.live_copy.copy_for(hwnd) if (live and self.live_copy) else None
+            in_order = self._stacked_in_order(hwnd, spots, copy)
             for spot, (x, y, w, h) in zip(spots, rects):
-                spot.show(x, y, w, h, self.cfg.get("blur_strength", 150), hwnd, spot_hwnds)
+                spot.show(x, y, w, h, self.cfg.get("blur_strength", 150), hwnd, spot_hwnds, keep_order=in_order)
+            if live and self.live_copy and not in_order:
+                # Same slot the blur panels just went into, so the copy lands right above them.
+                prev = user32.GetWindow(hwnd, GW_HWNDPREV)
+                while prev and prev in spot_hwnds:
+                    prev = user32.GetWindow(prev, GW_HWNDPREV)
+                self.live_copy.place(hwnd, prev)
             seen.add(hwnd)
         for hwnd in list(self.spots):
             if hwnd not in seen:
                 for spot in self.spots.pop(hwnd):
                     spot.destroy()
+        if self.live_copy:
+            self.live_copy.set_targets(seen if live else ())
+            self.live_showing = sum(1 for h in seen if live and self.live_copy.is_showing(h))
         self.covered = len(self.spots)
 
 
@@ -848,7 +860,7 @@ def run_ui(root, shield, background):
 
     tk.Label(root, text="EXPERIMENTAL - not guaranteed on every tool", bg=BG, fg=AMBER,
              font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=18, pady=(2, 2))
-    redraw_capture = toggle_row("Hide from sharing only, visible to me",
+    redraw_capture = toggle_row("Live copy: clear for me, blurred for viewers",
                                  lambda: shield.cfg.get("capture_exclude", False), toggle_capture_exclude)
 
     # blur strength card
@@ -921,11 +933,12 @@ def run_ui(root, shield, background):
             color, title, detail = AMBER, "Peeking", "Visible to you and anyone sharing"
         elif shield.reveal_rect is not None:
             color, title, detail = AMBER, "Showing a selected area", "Press F10 again to re-cover it"
-        elif shield.cfg.get("capture_exclude", False) and shield.exclude_fallback:
-            color, title, detail = GREEN, "Protected", (f"Blurring {shield.exclude_fallback} window(s) - "
-                                                        "Windows won't hide these from sharing")
-        elif shield.cfg.get("capture_exclude", False) and shield._excluded_hwnds:
-            color, title, detail = GREEN, "Protected", "Visible to you, hidden from sharing (best-effort)"
+        elif shield.cfg.get("capture_exclude", False) and shield.live_copy and shield.live_copy.supported is False:
+            color, title, detail = GREEN, "Protected", (f"Blurring {shield.covered} window(s) - live copy "
+                                                        "needs a newer Windows")
+        elif shield.cfg.get("capture_exclude", False) and shield.live_showing:
+            color, title, detail = GREEN, "Protected", (f"{shield.live_showing} window(s) clear for you, "
+                                                        "blurred for viewers")
         elif shield.covered:
             color, title, detail = GREEN, "Protected", f"Blurring {shield.covered} window(s)"
         else:
