@@ -44,7 +44,7 @@ Share Shield enumerates your top-level windows and draws a click-through, acryli
 
 ## Support
 
-Questions, problems or ideas: email **[support@husnexa.pk](mailto:support@husnexa.pk)** or [open an issue](https://github.com/Husnexa/HusnexaShareShield/issues).
+Questions, problems or ideas: email **[support@husnexa.pk](mailto:support@husnexa.pk)** or [open an issue](https://github.com/Husnexa/Husnexa-Share-Shield/issues).
 
 ## License
 

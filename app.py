@@ -32,7 +32,7 @@ import winreg
 APP_NAME = "Husnexa Share Shield"
 APP_ID = "HusnexaShareShield"
 from version import VERSION  # noqa: E402 - single source shared with setup_installer.py
-UPDATE_REPO = "Husnexa/HusnexaShareShield"
+UPDATE_REPO = "Husnexa/Husnexa-Share-Shield"
 
 LOCAL = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
 APP_DIR = os.path.join(LOCAL, APP_ID)
