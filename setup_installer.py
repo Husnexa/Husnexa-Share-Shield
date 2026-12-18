@@ -24,12 +24,26 @@ def payload_dir():
     return os.path.join(base, "payload")
 
 
+def desktop_dir():
+    """The user's real Desktop folder. Asking Windows matters: when OneDrive backs up the
+    Desktop it lives at ...\\OneDrive\\Desktop, not ~\\Desktop."""
+    import ctypes
+    buf = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf) == 0 and buf.value:  # CSIDL_DESKTOPDIRECTORY
+        return buf.value
+    return os.path.join(os.path.expanduser("~"), "Desktop")
+
+
 def make_shortcut(path, target, workdir):
     os.makedirs(os.path.dirname(path), exist_ok=True)
+
+    def q(s):   # PowerShell single-quoted string: a ' inside (e.g. C:\\Users\\O'Brien) is written ''
+        return s.replace("'", "''")
+
     ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
           "$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.IconLocation='%s,0';"
           "$s.Description='Husnexa Share Shield - keep your chats off the screen share';$s.Save()") % (
-        path, target, workdir, target)
+        q(path), q(target), q(workdir), q(target))
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
                    capture_output=True, creationflags=NO_WINDOW)
 
@@ -120,7 +134,7 @@ def install(dest, startup, shortcuts, launch):
         if shortcuts:
             start_menu = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs", APP_NAME + ".lnk")
             make_shortcut(start_menu, exe, dest)
-            make_shortcut(os.path.join(os.path.expanduser("~"), "Desktop", APP_NAME + ".lnk"), exe, dest)
+            make_shortcut(os.path.join(desktop_dir(), APP_NAME + ".lnk"), exe, dest)
 
         if startup:
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
