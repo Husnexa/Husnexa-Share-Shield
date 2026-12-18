@@ -43,20 +43,52 @@ SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + APP_ID
 
+# The ready-made list shown as checkboxes: (name, its desktop app's program names, words in a
+# browser tab's title). A ticked entry is hidden both as an app and as a browser tab.
+PRESETS = [
+    ("WhatsApp", ["WhatsApp.exe", "WhatsApp.Root.exe"], ["WhatsApp"]),
+    ("WhatsApp Beta", ["WhatsApp.exe", "WhatsApp.Root.exe"], ["WhatsApp Beta"]),
+    ("WhatsApp Business", ["WhatsApp.exe", "WhatsApp.Root.exe"], ["WhatsApp Business"]),
+    ("Facebook", [], ["Facebook"]),
+    ("Messenger", ["Messenger.exe"], ["Messenger"]),
+    ("Instagram", [], ["Instagram"]),
+    ("TikTok", [], ["TikTok"]),
+    ("Snapchat", [], ["Snapchat"]),
+    ("Telegram", ["Telegram.exe"], ["Telegram"]),
+    ("Discord", ["Discord.exe"], ["Discord"]),
+    ("Signal", ["Signal.exe"], []),
+    ("Gmail", [], ["Gmail"]),
+    ("Outlook", ["olk.exe", "OUTLOOK.EXE"], ["Outlook"]),
+    ("X (Twitter)", [], ["/ X", "Twitter"]),
+    ("YouTube", [], ["YouTube"]),
+    ("LinkedIn", [], ["LinkedIn"]),
+    ("Threads", [], ["Threads"]),
+    ("Reddit", [], ["Reddit"]),
+    ("Pinterest", [], ["Pinterest"]),
+]
+
+# Entries told apart by the window's title, because they share a program: name -> (the title
+# must contain, words the title must not contain).
+SPLIT_BY_TITLE = {
+    "WhatsApp": (None, ("whatsapp beta", "whatsapp business")),
+    "WhatsApp Beta": ("whatsapp beta", ()),
+    "WhatsApp Business": ("whatsapp business", ()),
+}
+
 DEFAULTS = {
     "enabled": True,
     "sharing_mode": False,
     "capture_exclude": False,
     "blur_strength": 150,
-    "private_processes": [
-        "WhatsApp.exe", "WhatsApp.Root.exe", "Telegram.exe", "Discord.exe",
-        "Signal.exe", "Messenger.exe",
-    ],
+    "theme": "light",           # look of the settings window: "light" or "dark"
+    "presets": ["WhatsApp", "WhatsApp Beta", "WhatsApp Business", "Facebook", "Messenger", "Instagram", "TikTok", "Snapchat",
+                "Telegram", "Discord", "Signal", "Gmail"],
+    # The user's own extras (Advanced settings). They show in the tick list too; "off" holds
+    # the ones whose tick is removed.
+    "private_processes": [],
+    "off": [],
     "browser_processes": ["chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe"],
-    "private_title_keywords": [
-        "WhatsApp", "Instagram", "Facebook", "Messenger", "Telegram",
-        "Discord", "Snapchat", "TikTok", "Gmail",
-    ],
+    "private_title_keywords": [],
 }
 
 # ------------------------------------------------------------------ Win32 plumbing
@@ -164,37 +196,6 @@ user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wt.WPARAM, wt.L
 user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
 
 
-class _WinCompAttrData(ctypes.Structure):
-    _fields_ = [("Attribute", ctypes.c_int), ("Data", ctypes.c_void_p), ("SizeOfData", ctypes.c_size_t)]
-
-
-class _AccentPolicy(ctypes.Structure):
-    _fields_ = [("AccentState", ctypes.c_int), ("AccentFlags", ctypes.c_int),
-                ("GradientColor", ctypes.c_uint), ("AnimationId", ctypes.c_int)]
-
-
-def apply_acrylic(hwnd, strength):
-    """Blur whatever is behind this window (Windows' own acrylic blur), no injection involved.
-
-    SetWindowCompositionAttribute is undocumented and can silently no-op on some Windows builds
-    (it returns a plain bool, not an exception, so a failure here used to be invisible and the
-    panel would stay fully transparent - meaning the window underneath stayed visible even
-    though the app reported "Protected"). SetLayeredWindowAttributes with full alpha is called
-    first as a guaranteed-opaque fallback: even if the acrylic call below does nothing, the
-    panel is still a solid black rectangle that actually hides what's behind it."""
-    try:
-        user32.SetLayeredWindowAttributes(wt.HWND(hwnd), 0, 255, LWA_ALPHA)
-    except Exception:
-        pass
-    try:
-        policy = _AccentPolicy(4, 0, (int(strength) << 24) | 0x101010, 0)  # 4 = ACRYLICBLURBEHIND
-        data = _WinCompAttrData(19, ctypes.cast(ctypes.pointer(policy), ctypes.c_void_p), ctypes.sizeof(policy))
-        ok = user32.SetWindowCompositionAttribute(wt.HWND(hwnd), ctypes.byref(data))
-        return bool(ok)
-    except Exception:
-        return False
-
-
 class MONITORINFO(ctypes.Structure):
     _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
 
@@ -296,11 +297,26 @@ def list_windows(skip):
 
 
 def is_private(cfg, title, exe):
+    """Should this window be hidden: a ticked entry of the list, or one of the user's own
+    (Advanced settings) that is not unticked. Browser windows go by their tab title."""
     tl, el = title.lower(), exe.lower()
-    if el in {p.lower() for p in cfg["private_processes"]}:
+    browser = el in {p.lower() for p in cfg["browser_processes"]}
+    off = {o.lower() for o in cfg.get("off", [])}
+    if el in {p.lower() for p in cfg["private_processes"]} and el not in off:
         return True
-    if el in {p.lower() for p in cfg["browser_processes"]}:
-        return any(k and k.lower() in tl for k in cfg["private_title_keywords"])
+    if browser and any(k and k.lower() not in off and k.lower() in tl for k in cfg["private_title_keywords"]):
+        return True
+    ticked = set(cfg.get("presets", []))
+    for name, exes, kws in PRESETS:
+        if name not in ticked:
+            continue
+        need, avoid = SPLIT_BY_TITLE.get(name, (None, ()))
+        if (need and need not in tl) or any(a in tl for a in avoid):
+            continue
+        if el in {e.lower() for e in exes}:
+            return True
+        if browser and any(k.lower() in tl for k in kws):
+            return True
     return False
 
 
@@ -308,15 +324,38 @@ def is_private(cfg, title, exe):
 
 def load_settings():
     cfg = json.loads(json.dumps(DEFAULTS))
+    cfg["whatsapp_split"] = True
     try:
         # utf-8-sig tolerates a BOM (e.g. if the file was ever hand-edited by a tool that writes
         # one) - with plain "utf-8", json.load() raises on a BOM and this whole block is silently
         # skipped, quietly resetting every saved setting (including sharing_mode) back to defaults.
         with open(SETTINGS_PATH, "r", encoding="utf-8-sig") as f:
-            cfg.update(json.load(f))
+            saved = json.load(f)
+        cfg.update(saved)
+        if "presets" not in saved and ("private_processes" in saved or "private_title_keywords" in saved):
+            _move_to_presets(cfg)
+        # WhatsApp Beta and Business got their own ticks; they used to be hidden under "WhatsApp".
+        if "presets" in saved and "whatsapp_split" not in saved and "WhatsApp" in cfg["presets"]:
+            for name in ("WhatsApp Business", "WhatsApp Beta"):
+                if name not in cfg["presets"]:
+                    cfg["presets"].insert(cfg["presets"].index("WhatsApp") + 1, name)
     except Exception:
         pass
     return cfg
+
+
+def _move_to_presets(cfg):
+    """Settings from before the checkbox list kept everything in two plain lists. Tick each
+    ready-made entry found there and leave only the user's own extras in the lists, so
+    un-ticking an entry really stops hiding it."""
+    procs = {p.lower() for p in cfg["private_processes"]}
+    words = {k.lower() for k in cfg["private_title_keywords"]}
+    cfg["presets"] = [name for name, exes, kws in PRESETS
+                      if any(e.lower() in procs for e in exes) or any(k.lower() in words for k in kws)]
+    known_exes = {e.lower() for _, exes, _ in PRESETS for e in exes}
+    known_words = {k.lower() for _, _, kws in PRESETS for k in kws}
+    cfg["private_processes"] = [p for p in cfg["private_processes"] if p.lower() not in known_exes]
+    cfg["private_title_keywords"] = [k for k in cfg["private_title_keywords"] if k.lower() not in known_words]
 
 
 def save_settings(cfg):
@@ -420,50 +459,11 @@ def set_startup(on):
 
 # ------------------------------------------------------------------ blur overlay (per target window)
 
-class Spot:
-    """A small click-through Toplevel that shows a blurred panel over one target window."""
-
-    def __init__(self, root, skip):
-        import tkinter as tk
-        self.top = tk.Toplevel(root)
-        self.top.overrideredirect(True)
-        self.top.configure(bg="black")   # black = fully see-through once acrylic blur is applied
-        self.top.update_idletasks()
-        wid = self.top.winfo_id()
-        self.hwnd = user32.GetParent(wid) or wid
-        skip.update({wid, self.hwnd})
-        ex = user32.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
-        user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT |
-                              WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
-        self._strength = None
-
-    def show(self, x, y, w, h, strength, target_hwnd, spot_hwnds, keep_order=False):
-        if self._strength != strength:
-            apply_acrylic(self.hwnd, strength)
-            self._strength = strength
-        if keep_order:
-            # Already stacked right above the target: only move/resize. Re-inserting it every
-            # tick would briefly put it above the live copy and make the window flicker.
-            user32.SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER)
-            return
-        prev = user32.GetWindow(target_hwnd, GW_HWNDPREV)
-        while prev and prev in spot_hwnds:
-            prev = user32.GetWindow(prev, GW_HWNDPREV)
-        user32.SetWindowPos(self.hwnd, prev, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
-
-    def destroy(self):
-        try:
-            self.top.destroy()
-        except Exception:
-            pass
-
-
 class Shield:
     def __init__(self, root):
         self.cfg = load_settings()
         self.root = root
         self.skip = set()          # our own window handles - never touch/blur these
-        self.spots = {}            # target hwnd -> [Spot, ...] (more than one when a hole is punched)
         self.paused = False        # F8 toggles this: True = show everything normally (peek)
         self.covered = 0
         self._hook = None
@@ -475,7 +475,7 @@ class Shield:
         self._muted_notifications = {}  # aumid -> previous Enabled value, while sharing mode is on
         self.reveal_rect = None    # (x,y,w,h) screen rect picked with F10 - stays uncovered
         self._selecting = False    # a Selective Reveal drag-selection is currently on screen
-        self.live_copy = None      # mirror.LiveCopyManager, started the first time live copy is on
+        self.covers = None         # mirror.Covers: the panels and live copies, started on first use
         self.live_showing = 0      # private windows whose live copy is on screen right now
         self.tray = None           # assigned by main() once the tray icon exists
         self.hook_ok = False       # set by install_hotkeys() - False means F8/F9/F10 do nothing
@@ -483,6 +483,7 @@ class Shield:
         self._update_toasted = False
         # in-app update: None, ("downloading", fraction), ("ready", path), ("installing",) or ("failed",)
         self.update_state = None
+        self._checking_update = False   # a tray "Check for Updates" is running
         self.closing = False       # set while handing over to the installer - stop protecting
         # The user's own Enabled values from before Sharing Mode muted them live inside cfg so
         # they are written to settings.json: if the app is closed, killed or the PC restarts
@@ -501,7 +502,7 @@ class Shield:
         save_settings(self.cfg)
         self._apply_notification_mute(self.cfg["sharing_mode"])
         on = self.cfg["sharing_mode"]
-        self.show_toast("Sharing Mode: ON - blurring now" if on else "Sharing Mode: OFF",
+        self.show_toast("Sharing Mode: ON - hiding now" if on else "Sharing Mode: OFF",
                          GREEN if on else MUTED2)
         self._update_tray()
 
@@ -615,24 +616,36 @@ class Shield:
         win.bind("<Escape>", lambda e: finish(None))
         win.focus_force()
 
-    @staticmethod
-    def _stacked_in_order(target, spots, copy):
-        """True when the windows right above `target` are exactly its blur panels with the
-        live copy (if it has a painted frame) on top of them - nothing to re-stack then."""
-        expected = {s.hwnd for s in spots}
-        copy_hwnd = None
-        if copy and copy[1]:
-            copy_hwnd = copy[0]
-            if not user32.IsWindowVisible(copy_hwnd):
-                return False   # painted but not shown yet - place() must show it
-            expected.add(copy_hwnd)
-        if not expected:
-            return False
-        above, h = [], user32.GetWindow(target, GW_HWNDPREV)
-        while h and h in expected and len(above) < len(expected):
-            above.append(h)
-            h = user32.GetWindow(h, GW_HWNDPREV)
-        return len(above) == len(expected) and (copy_hwnd is None or above[-1] == copy_hwnd)
+    def check_update_now(self):
+        """Tray "Check for Updates": ask GitHub right now on a background thread and answer
+        inside the app (a toast, and the settings window with its Download button when there is
+        an update) - never by opening the website."""
+        if self._checking_update:
+            return
+        self._checking_update = True
+        self.show_toast("Checking for updates...", MUTED)
+
+        def work():
+            try:
+                result = check_for_update()
+            except Exception:
+                result = False
+            if result:
+                self.set_update(*result)
+            self._pending.put(("update_checked", result))   # answered on the Tk thread
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_checked(self, result):
+        self._checking_update = False
+        if result:
+            self.show_toast(f"Update {result[0]} available - press Download", ACCENT)
+            self.root.deiconify()
+            self.root.lift()
+        elif result is None:
+            self.show_toast(f"You have the latest version ({VERSION})", GREEN)
+        else:
+            self.show_toast("Couldn't check for updates - is the internet on?", AMBER)
 
     def set_update(self, tag, url, installer):
         """Update-check thread: a newer release was found. A new tag clears a failed attempt."""
@@ -683,13 +696,9 @@ class Shield:
     def release_all(self):
         """Full cleanup - called on app exit so nothing is left muted/copied/blurred."""
         self._apply_notification_mute(False)
-        if self.live_copy:
-            self.live_copy.stop()
-            self.live_copy = None
-        for spots in list(self.spots.values()):
-            for spot in spots:
-                spot.destroy()
-        self.spots.clear()
+        if self.covers:
+            self.covers.stop()
+            self.covers = None
 
     def install_hotkeys(self):
         # IMPORTANT: a low-level keyboard hook callback runs re-entrantly, nested inside
@@ -754,6 +763,10 @@ class Shield:
                     self.root.lift()
                 elif action == "update":
                     self.start_update()
+                elif action == "check_update":
+                    self.check_update_now()
+                elif isinstance(action, tuple) and action[0] == "update_checked":
+                    self._update_checked(action[1])
                 elif action == "quit":
                     self.root.destroy()
                     return True
@@ -768,86 +781,95 @@ class Shield:
         if not active:
             # Nothing to protect right now - skip the EnumWindows pass entirely rather than
             # running it every 50ms for no reason, which matters since this runs all day.
-            for hwnd in list(self.spots):
-                for spot in self.spots.pop(hwnd):
-                    spot.destroy()
-            if self.live_copy:
-                self.live_copy.set_targets(())
+            if self.covers:
+                self.covers.cover({}, False)
             self.covered = 0
             self.live_showing = 0
             return
 
-        wins = list_windows(self.skip)
-
-        live = {h for h, *_ in wins}
-        for hwnd in list(self.spots):
-            if hwnd not in live:
-                for spot in self.spots.pop(hwnd):
-                    spot.destroy()
-
-        targets = [(h, t, e) for h, t, e, minimized in wins
-                  if not minimized and is_private(self.cfg, t, e)]
-        # Live copy ("visible to me, blurred for viewers"): every private window is blurred as
-        # usual - that blur is what screen sharing sees. On top of the blur sits a live copy of
-        # the window that Windows hides from capture, so only the person at the PC sees it.
-        # See mirror.py. Windows won't hide WhatsApp's own window, which is why a copy is used.
-        live = self.cfg.get("capture_exclude", False)
-        if live and self.live_copy is None:
-            from mirror import LiveCopyManager
-            self.live_copy = LiveCopyManager()
-        copy_hwnds = self.live_copy.copy_hwnds() if self.live_copy else set()
-        self.skip |= copy_hwnds
-
-        spot_hwnds = {s.hwnd for spots in self.spots.values() for s in spots} | copy_hwnds
-        seen = set()
-        for hwnd, title, exe in targets:
-            full = frame_rect(hwnd)
-            if full[2] < 4 or full[3] < 4:
+        # Each private window gets a "Private" panel (what screen sharing sees) and, with live
+        # copy on, a copy only the person at the PC sees. Both are owned by the window, so
+        # Windows raises them together with it. See mirror.py.
+        if self.covers is None:
+            from mirror import Covers
+            self.covers = Covers()
+        wanted = {}
+        for hwnd, title, exe, minimized in list_windows(self.skip):
+            if minimized or not is_private(self.cfg, title, exe):
                 continue
-            rects = subtract_rect(full, self.reveal_rect)
-            spots = self.spots.get(hwnd)
-            if spots is None:
-                spots = self.spots[hwnd] = []
-            while len(spots) < len(rects):
-                spots.append(Spot(self.root, self.skip))
-                spot_hwnds.add(spots[-1].hwnd)
-            while len(spots) > len(rects):
-                spots.pop().destroy()
-            copy = self.live_copy.copy_for(hwnd) if (live and self.live_copy) else None
-            in_order = self._stacked_in_order(hwnd, spots, copy)
-            for spot, (x, y, w, h) in zip(spots, rects):
-                spot.show(x, y, w, h, self.cfg.get("blur_strength", 150), hwnd, spot_hwnds, keep_order=in_order)
-            if live and self.live_copy and not in_order:
-                # Same slot the blur panels just went into, so the copy lands right above them.
-                prev = user32.GetWindow(hwnd, GW_HWNDPREV)
-                while prev and prev in spot_hwnds:
-                    prev = user32.GetWindow(prev, GW_HWNDPREV)
-                self.live_copy.place(hwnd, prev)
-            seen.add(hwnd)
-        for hwnd in list(self.spots):
-            if hwnd not in seen:
-                for spot in self.spots.pop(hwnd):
-                    spot.destroy()
-        if self.live_copy:
-            self.live_copy.set_targets(seen if live else ())
-            self.live_showing = sum(1 for h in seen if live and self.live_copy.is_showing(h))
-        self.covered = len(self.spots)
+            full = frame_rect(hwnd)
+            if full[2] >= 4 and full[3] >= 4:
+                wanted[hwnd] = subtract_rect(full, self.reveal_rect)
+        live = self.cfg.get("capture_exclude", False)
+        self.covers.cover(wanted, live)
+        self.live_showing = self.covers.copies_showing() if live else 0
+        self.covered = len(wanted)
 
 
 # ------------------------------------------------------------------ UI
-# "Status ring + sections" design: a status card with a colored ring icon,
-# card-style toggle-switch rows, and a footer credit line.
+# Sidebar design in the logo's colors (electric blue + silver): Dashboard, Apps to hide,
+# Websites, Hotkeys, Settings. Light theme by default, dark theme in Settings. Only the look
+# lives here - everything it switches calls the same Shield methods as before.
 
-BG = "#0d1016"
-CARD = "#15181f"
-TEXT = "#e8eaf0"
-MUTED = "#8b93a1"
-MUTED2 = "#6b7280"
-ACCENT = "#2b6cff"
-GREEN = "#6fe39a"
-AMBER = "#f0b429"
-RED = "#ff7b7b"
+THEMES = {
+    "light": dict(BG="#f4f6fa", SIDE="#ffffff", CARD="#ffffff", LINE="#e3e8ef", TEXT="#1a2230",
+                  MUTED="#5f6b7d", MUTED2="#8a94a3", ACCENT="#0a6cf0", ACCENT_HOVER="#2b80f5",
+                  ACCENT_SOFT="#e8f1ff", ACCENT_TEXT="#0a5fd6", HERO="#e9f2ff", HERO_LINE="#c9dcfb",
+                  FIELD="#f1f4f8", OFF="#cdd3dc", HOVER="#f0f3f8", GREEN="#16a34a", AMBER="#d97706",
+                  RED="#dc2626"),
+    "dark": dict(BG="#0b0f17", SIDE="#0e131d", CARD="#141a26", LINE="#222b3a", TEXT="#e6ebf2",
+                 MUTED="#8d97a8", MUTED2="#6b7587", ACCENT="#1a8cff", ACCENT_HOVER="#3d9eff",
+                 ACCENT_SOFT="#10223d", ACCENT_TEXT="#5fb0ff", HERO="#0f1a2b", HERO_LINE="#1d3b63",
+                 FIELD="#1a2130", OFF="#2c3443", HOVER="#1a2130", GREEN="#4ade80", AMBER="#fbbf24",
+                 RED="#f87171"),
+}
+
+
+def apply_theme(name):
+    """Sets the module's color names (BG, CARD, ACCENT...) to the chosen theme."""
+    globals().update(THEMES.get(name, THEMES["light"]))
+
+
+apply_theme("light")
 MAKER = "M.Husnan"
+
+# Each app's own color, for its badge when no logo file is shipped (logos/<name>.png).
+BRAND = {"WhatsApp": "#25d366", "WhatsApp Beta": "#25d366", "WhatsApp Business": "#128c7e",
+         "Facebook": "#1877f2", "Messenger": "#0084ff", "Instagram": "#e1306c", "TikTok": "#111111",
+         "Snapchat": "#f7d900", "Telegram": "#26a5e4", "Discord": "#5865f2", "Signal": "#3a76f0",
+         "Gmail": "#ea4335", "Outlook": "#0078d4", "X (Twitter)": "#111111", "YouTube": "#ff0000",
+         "LinkedIn": "#0a66c2", "Threads": "#111111", "Reddit": "#ff4500", "Pinterest": "#e60023"}
+_LOGOS = {}
+
+
+def app_logo(name, size):
+    """A small square picture for an app: its logo from logos/<name>.png if there is one,
+    otherwise a rounded badge in the app's color with its first letter."""
+    key = (name, size)
+    if key in _LOGOS:
+        return _LOGOS[key]
+    from PIL import Image, ImageDraw, ImageFont, ImageTk
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    slug = "".join(ch for ch in name.lower() if ch.isalnum())
+    path = os.path.join(base, "logos", slug + ".png")
+    big = size * 4
+    if os.path.exists(path):
+        img = Image.open(path).convert("RGBA").resize((size, size), Image.LANCZOS)
+    else:
+        color = BRAND.get(name, ACCENT)
+        img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        d.rounded_rectangle((0, 0, big - 1, big - 1), radius=big // 4, fill=color)
+        letter = (name.strip()[:1] or "?").upper()
+        try:
+            font = ImageFont.truetype("segoeuib.ttf", int(big * 0.58))
+        except Exception:
+            font = ImageFont.load_default()
+        fg = "#1a1a1a" if name == "Snapchat" else "white"
+        d.text((big / 2, big / 2), letter, fill=fg, font=font, anchor="mm")
+        img = img.resize((size, size), Image.LANCZOS)
+    _LOGOS[key] = ImageTk.PhotoImage(img)
+    return _LOGOS[key]
 
 
 def _round_rect(canvas, x1, y1, x2, y2, r, **kw):
@@ -856,20 +878,25 @@ def _round_rect(canvas, x1, y1, x2, y2, r, **kw):
     return canvas.create_polygon(pts, smooth=True, **kw)
 
 
-def make_toggle(parent, tkmod, get_state, on_click, w=34, h=18, label=""):
-    # takefocus + a visible ring + Space/Enter make this reachable without a mouse - a Canvas
-    # has no built-in accessible name, so label is also set as a hover tooltip-ish fallback via
-    # the widget's own text in the row (toggle_row places a real Label next to it).
-    c = tkmod.Canvas(parent, width=w + 4, height=h + 4, bg=CARD, highlightthickness=2,
-                     highlightbackground=CARD, highlightcolor=ACCENT, cursor="hand2", takefocus=1)
+def make_toggle(parent, tkmod, get_state, on_click, w=34, h=18, label="", bg=None):
+    # takefocus + a visible ring + Space/Enter make this reachable without a mouse.
+    bg = bg or CARD
+    c = tkmod.Canvas(parent, width=w + 4, height=h + 4, bg=bg, highlightthickness=2,
+                     highlightbackground=bg, highlightcolor=ACCENT, cursor="hand2", takefocus=1)
 
     def redraw():
         c.delete("all")
         on = get_state()
-        color = ACCENT if on else "#2a2f38"
-        _round_rect(c, 3, 3, w + 1, h + 1, h / 2 - 1, fill=color, outline="")
-        knob_x = w - h + 3 if on else 3
-        c.create_oval(knob_x, 3, knob_x + h - 2, h + 1, fill="white", outline="")
+        color = ACCENT if on else OFF
+        # a pill (two circles and a box) with a white knob inside it, 2 px from its edge
+        x1, y1, x2, y2 = 3, 3, w + 1, h + 1
+        d = y2 - y1
+        c.create_oval(x1, y1, x1 + d, y2, fill=color, outline=color)
+        c.create_oval(x2 - d, y1, x2, y2, fill=color, outline=color)
+        c.create_rectangle(x1 + d / 2, y1, x2 - d / 2, y2, fill=color, outline=color)
+        k = d - 4
+        kx = x2 - 2 - k if on else x1 + 2
+        c.create_oval(kx, y1 + 2, kx + k, y1 + 2 + k, fill="white", outline="white")
 
     def clicked(_):
         on_click()
@@ -882,33 +909,8 @@ def make_toggle(parent, tkmod, get_state, on_click, w=34, h=18, label=""):
     return c, redraw
 
 
-WINDOW_W = 440
+WINDOW_W = 760
 SCREEN_HEIGHT_OVERRIDE = None   # tests only: pretend the screen's work area is this tall
-
-
-def blur_sample(w, h):
-    """Returns make(strength) -> a PhotoImage of a blurred chat snippet under the blur panel's
-    dark tint at that strength, or None if Pillow isn't available."""
-    try:
-        from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
-    except Exception:
-        return None
-    base = Image.new("RGB", (w, h), "#e9edef")
-    d = ImageDraw.Draw(base)
-    try:
-        font = ImageFont.truetype("segoeui.ttf", 13)
-    except Exception:
-        font = ImageFont.load_default()
-    d.rounded_rectangle((8, 6, 190, 34), 8, fill="#d9fdd3")
-    d.text((16, 11), "Ali: see you at 5?", fill="#111b21", font=font)
-    d.rounded_rectangle((w - 170, 6, w - 8, 34), 8, fill="#ffffff")
-    d.text((w - 162, 11), "Bank OTP 4821", fill="#111b21", font=font)
-    blurred = base.filter(ImageFilter.GaussianBlur(5))
-    tint = Image.new("RGB", (w, h), "#101010")
-
-    def make(strength):
-        return ImageTk.PhotoImage(Image.blend(blurred, tint, max(0, min(255, strength)) / 255))
-    return make
 
 
 def windows(n):
@@ -925,15 +927,27 @@ def max_window_height():
 
 def run_ui(root, shield, background):
     import tkinter as tk
+    import tkinter.font as tkfont
     global WINDOW_W
 
-    # Text grows with Windows' display scaling (125%, 150%...) but pixel sizes don't, so a fixed
-    # 440 px window cut text off at 150%. Scale the width the same way the text scales.
-    WINDOW_W = int(440 * max(1.0, root.winfo_fpixels("1i") / 96))
+    # Text grows with Windows' display scaling (125%, 150%...) but pixel sizes don't: scale the
+    # window and the pictures the same way the text scales.
+    sc = max(1.0, root.winfo_fpixels("1i") / 96)
+    WINDOW_W = int(800 * sc)
+    height = min(int(580 * sc), max_window_height())
     root.title(APP_NAME)
-    root.geometry(f"{WINDOW_W}x200")
-    root.configure(bg=BG)
+    root.geometry(f"{WINDOW_W}x{height}")
+    root.minsize(int(640 * sc), min(int(420 * sc), height))
     shield.skip.add(root.winfo_id())
+    try:
+        from PIL import ImageTk
+        from icon import make_image
+        root._win_icon = ImageTk.PhotoImage(make_image(64))
+        root.iconphoto(True, root._win_icon)
+    except Exception:
+        pass
+    families = set(tkfont.families(root))
+    icon_font = next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if f in families), None)
 
     def hide_to_tray():
         root.withdraw()
@@ -943,142 +957,193 @@ def run_ui(root, shield, background):
     if background:
         root.withdraw()
 
-    # Everything sits on a scrollable page, so the window is never taller than the screen's work
-    # area (short laptop screens, 125%+ scaling) - it scrolls instead of running off the bottom.
-    root.grid_rowconfigure(0, weight=1)
-    root.grid_columnconfigure(0, weight=1)
-    canvas = tk.Canvas(root, bg=BG, highlightthickness=0, bd=0)
-    canvas.grid(row=0, column=0, sticky="nsew")
+    ui = {"page": "Dashboard", "after": None}
+
+    def build():
+        apply_theme(shield.cfg.get("theme", "light"))
+        _LOGOS.clear()
+        for w in root.winfo_children():
+            if not isinstance(w, tk.Toplevel):
+                w.destroy()
+        root.configure(bg=BG)
+        _build(tk, root, shield, ui, sc, icon_font, rebuild)
+
+    def rebuild():
+        if ui["after"]:
+            root.after_cancel(ui["after"])
+            ui["after"] = None
+        build()
+
+    build()
+    return root
+
+
+def _build(tk, root, shield, ui, sc, icon_font, rebuild):
+    px = lambda n: int(n * sc)
+    redraws = []
+
+    outer = tk.Frame(root, bg=BG)
+    outer.pack(fill="both", expand=True)
+
+    # ---- sidebar
+    side = tk.Frame(outer, bg=SIDE, width=px(178))
+    side.pack(side="left", fill="y")
+    side.pack_propagate(False)
+    tk.Frame(outer, bg=LINE, width=1).pack(side="left", fill="y")
+
+    brand = tk.Frame(side, bg=SIDE)
+    brand.pack(fill="x", padx=px(14), pady=(px(16), px(18)))
+    try:
+        from PIL import Image, ImageTk
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        img = Image.open(os.path.join(base, "hx_logo.png")).convert("RGBA")
+        h = px(30)   # keep the logo's own shape (it is wider than tall), never squeeze it square
+        img = img.resize((round(img.width * h / img.height), h), Image.LANCZOS)
+        root._hx_logo = ImageTk.PhotoImage(img)
+        tk.Label(brand, image=root._hx_logo, bg=SIDE).pack(side="left", padx=(0, px(8)))
+    except Exception:
+        pass
+    names = tk.Frame(brand, bg=SIDE)
+    names.pack(side="left")
+    tk.Label(names, text="Share Shield", bg=SIDE, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(anchor="w")
+    tk.Label(names, text="by Husnexa", bg=SIDE, fg=MUTED2, font=("Segoe UI", 8)).pack(anchor="w")
+
+    NAV = (("Dashboard", "\uE80F"), ("Apps to hide", "\uE71D"), ("Websites", "\uE774"),
+           ("Hotkeys", "\uE765"), ("Settings", "\uE713"))
+    nav_rows = {}
+
+    def paint_nav(hover=None):
+        for name, (row, parts) in nav_rows.items():
+            if name == ui["page"]:
+                bg, fg = ACCENT_SOFT, ACCENT_TEXT
+            else:
+                bg, fg = (HOVER if name == hover else SIDE), MUTED
+            for w in (row,) + parts:
+                w.config(bg=bg)
+            for w in parts:
+                w.config(fg=fg)
+
+    for name, glyph in NAV:
+        row = tk.Frame(side, bg=SIDE, cursor="hand2", takefocus=1)
+        row.pack(fill="x", padx=px(10), pady=1)
+        parts = []
+        if icon_font:
+            parts.append(tk.Label(row, text=glyph, bg=SIDE, font=(icon_font, 11), width=2))
+            parts[-1].pack(side="left", padx=(px(8), 0), pady=px(8))
+        parts.append(tk.Label(row, text=name, bg=SIDE, font=("Segoe UI", 10), anchor="w"))
+        parts[-1].pack(side="left", padx=px(8), pady=px(8))
+        nav_rows[name] = (row, tuple(parts))
+        for w in (row, *parts):
+            w.bind("<Button-1>", lambda e, n=name: show(n))
+            w.bind("<Enter>", lambda e, n=name: paint_nav(hover=n))
+            w.bind("<Leave>", lambda e: paint_nav())
+        row.bind("<Return>", lambda e, n=name: show(n))
+
+    side_foot = tk.Frame(side, bg=SIDE)
+    side_foot.pack(side="bottom", fill="x", padx=px(18), pady=px(14))
+    upd_side = tk.Label(side_foot, text="", bg=SIDE, fg=MUTED, font=("Segoe UI", 8), anchor="w", cursor="hand2")
+    upd_side.pack(fill="x")
+    upd_side.bind("<Button-1>", lambda e: shield.start_update() if shield.update_info else shield.check_update_now())
+    tk.Label(side_foot, text=f"Version {VERSION}", bg=SIDE, fg=MUTED2, font=("Segoe UI", 8), anchor="w").pack(fill="x")
+    tk.Label(side_foot, text=f"By {MAKER}", bg=SIDE, fg=MUTED2, font=("Segoe UI", 8), anchor="w").pack(fill="x")
+
+    # ---- content: one scrollable page
+    right = tk.Frame(outer, bg=BG)
+    right.pack(side="left", fill="both", expand=True)
+    canvas = tk.Canvas(right, bg=BG, highlightthickness=0, bd=0)
+    canvas.pack(side="left", fill="both", expand=True)
     from tkinter import ttk
     style = ttk.Style(root)
     style.theme_use("clam")   # the only built-in theme whose scrollbar colours can be changed
-    style.configure("Dark.Vertical.TScrollbar", background="#2a2f38", troughcolor=BG, bordercolor=BG,
-                    lightcolor="#2a2f38", darkcolor="#2a2f38", arrowcolor=MUTED, gripcount=0)
-    style.map("Dark.Vertical.TScrollbar", background=[("active", "#3a404c")])
-    vbar = ttk.Scrollbar(root, orient="vertical", command=canvas.yview, style="Dark.Vertical.TScrollbar")
+    style.configure("Shield.Vertical.TScrollbar", background=OFF, troughcolor=BG, bordercolor=BG,
+                    lightcolor=OFF, darkcolor=OFF, arrowcolor=MUTED, gripcount=0)
+    vbar = ttk.Scrollbar(right, orient="vertical", command=canvas.yview, style="Shield.Vertical.TScrollbar")
     canvas.configure(yscrollcommand=vbar.set)
     page = tk.Frame(canvas, bg=BG)
     page_id = canvas.create_window(0, 0, window=page, anchor="nw")
-    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(page_id, width=e.width))
-    page.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+
+    def update_scroll(_=None):
+        root.update_idletasks()
+        canvas.configure(scrollregion=(0, 0, canvas.winfo_width(), page.winfo_reqheight()))
+        if page.winfo_reqheight() > canvas.winfo_height() + 2:
+            if not vbar.winfo_ismapped():
+                vbar.pack(side="right", fill="y", before=canvas)
+        elif vbar.winfo_ismapped():
+            vbar.pack_forget()
+            canvas.yview_moveto(0)
+
+    canvas.bind("<Configure>", lambda e: (canvas.itemconfigure(page_id, width=e.width), update_scroll()))
+    page.bind("<Configure>", lambda e: canvas.configure(scrollregion=(0, 0, canvas.winfo_width(),
+                                                                       page.winfo_reqheight())))
 
     def on_wheel(e):
         if vbar.winfo_ismapped():
             canvas.yview_scroll(int(-e.delta / 120), "units")
 
     root.bind_all("<MouseWheel>", on_wheel)
+    PAD = px(24)
 
-    def fit_height():
-        root.update_idletasks()
-        want = page.winfo_reqheight()
-        limit = max_window_height()
-        if want > limit:
-            vbar.grid(row=0, column=1, sticky="ns")
-        else:
-            vbar.grid_remove()
-            canvas.yview_moveto(0)
-        root.geometry(f"{WINDOW_W}x{min(want, limit)}")
-
-    def card(parent=page, pady=(0, 10)):
-        f = tk.Frame(parent, bg=CARD)
-        f.pack(fill="x", padx=18, pady=pady)
-        return f
-
-    # header: this app's own icon + title
-    header = tk.Frame(page, bg=BG)
-    header.pack(fill="x", padx=18, pady=(18, 4))
-    try:
-        from PIL import ImageTk
-        from icon import make_image
-        app_icon_img = make_image(28)
-        root._app_icon = ImageTk.PhotoImage(app_icon_img)
-        tk.Label(header, image=root._app_icon, bg=BG).pack(side="left", padx=(0, 10))
-    except Exception:
-        badge = tk.Canvas(header, width=28, height=28, bg=BG, highlightthickness=0)
-        badge.pack(side="left", padx=(0, 10))
-        _round_rect(badge, 0, 0, 28, 28, 8, fill=ACCENT, outline="")
-    tk.Label(header, text=APP_NAME, font=("Segoe UI", 16, "bold"), bg=BG, fg=TEXT).pack(side="left")
-
-    # update bar: a clear blue strip with a Download button, not a small link that's easy to miss
-    update_bar = tk.Frame(page, bg=ACCENT, cursor="hand2")
+    # update bar, shown on every page while an update is waiting
+    top = tk.Frame(page, bg=BG)
+    top.pack(fill="x")
+    update_bar = tk.Frame(top, bg=ACCENT, cursor="hand2")
     update_text = tk.Label(update_bar, text="", bg=ACCENT, fg="white", font=("Segoe UI", 10, "bold"),
                            anchor="w", cursor="hand2")
-    update_text.pack(side="left", padx=14, pady=10)
+    update_text.pack(side="left", padx=px(14), pady=px(10))
     update_btn = tk.Label(update_bar, text="Download", bg="white", fg=ACCENT, font=("Segoe UI", 9, "bold"),
-                          padx=12, pady=3, cursor="hand2", takefocus=1)
-    update_btn.pack(side="right", padx=12)
-
-    def open_update(_=None):
-        shield.start_update()
-
+                          padx=px(12), pady=px(3), cursor="hand2", takefocus=1)
+    update_btn.pack(side="right", padx=px(12))
     for w in (update_bar, update_text, update_btn):
-        w.bind("<Button-1>", open_update)
-    update_btn.bind("<Return>", open_update)
-    update_btn.bind("<space>", open_update)
+        w.bind("<Button-1>", lambda e: shield.start_update())
+    update_btn.bind("<Return>", lambda e: shield.start_update())
 
-    # hotkeys at a glance, instead of a paragraph nobody reads twice
-    keys = tk.Frame(page, bg=BG)
-    keys.pack(fill="x", padx=18, pady=(2, 4))
-    for i, (key, what) in enumerate((("F9", "Sharing mode on / off - blurs private windows"),
-                                     ("F8", "Hold to peek at everything"),
-                                     ("F10", "Show just one area"))):
-        tk.Label(keys, text=key, bg="#232731", fg=TEXT, font=("Consolas", 9, "bold"), width=4).grid(
-            row=i, column=0, sticky="w", pady=2)
-        tk.Label(keys, text=what, bg=BG, fg=MUTED, font=("Segoe UI", 9), anchor="w").grid(
-            row=i, column=1, sticky="w", padx=(10, 0))
-    tk.Label(page, text="Works with Zoom, Meet, AnyDesk and any other tool. Only your own keyboard "
-                        "can use these keys - a remote viewer's are ignored.",
-             bg=BG, fg=MUTED2, font=("Segoe UI", 8), justify="left", anchor="w",
-             wraplength=WINDOW_W - 36).pack(fill="x", padx=18, pady=(2, 14))
+    pages = {}
 
-    # status card: ring icon + two lines of text
-    status_card = card(pady=(0, 10))
-    ring = tk.Canvas(status_card, width=52, height=52, bg=CARD, highlightthickness=0)
-    ring.pack(side="left", padx=14, pady=14)
-    status_title = tk.Label(status_card, text="", font=("Segoe UI", 13, "bold"), bg=CARD, fg=TEXT, anchor="w")
-    status_title.pack(side="top", anchor="w", pady=(14, 0))
-    status_detail = tk.Label(status_card, text="", font=("Segoe UI", 10), bg=CARD, fg=GREEN, anchor="w")
-    status_detail.pack(side="top", anchor="w", pady=(0, 14))
-    # Shown only while the shield is switched off, so that state can't be missed or left on.
-    turn_on = tk.Button(status_card, text="Turn on", bg=ACCENT, fg="white", activebackground="#4a82ff",
-                        activeforeground="white", relief="flat", padx=12, pady=3, cursor="hand2",
-                        font=("Segoe UI", 9, "bold"), command=lambda: toggle_enabled())
+    def new_page(name, subtitle):
+        f = tk.Frame(page, bg=BG)
+        tk.Label(f, text=name, bg=BG, fg=TEXT, font=("Segoe UI", 17, "bold"), anchor="w").pack(
+            fill="x", padx=PAD, pady=(px(20), 0))
+        tk.Label(f, text=subtitle, bg=BG, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left",
+                 wraplength=WINDOW_W - px(240)).pack(fill="x", padx=PAD, pady=(px(2), px(14)))
+        pages[name] = f
+        return f
 
-    # toggle rows
-    def toggle_row(label, get_state, on_click, parent=page, note=None):
+    def card(parent, pady=(0, 10), bg=None, line=None):
+        f = tk.Frame(parent, bg=bg or CARD, highlightthickness=1, highlightbackground=line or LINE)
+        f.pack(fill="x", padx=PAD, pady=(px(pady[0]), px(pady[1])))
+        return f
+
+    def button(parent, text, command, primary=False):
+        bg, fg = (ACCENT, "white") if primary else (FIELD, TEXT)
+        hover = ACCENT_HOVER if primary else HOVER
+        if not primary:
+            bg = CARD
+        b = tk.Label(parent, text=text, bg=bg, fg=fg, font=("Segoe UI", 9, "bold" if primary else "normal"),
+                     padx=px(14), pady=px(6), cursor="hand2", takefocus=1,
+                     highlightthickness=0 if primary else 1, highlightbackground=LINE)
+        b.bind("<Button-1>", lambda e: command())
+        b.bind("<Return>", lambda e: command())
+        b.bind("<space>", lambda e: command())
+        b.bind("<Enter>", lambda e: b.config(bg=hover))
+        b.bind("<Leave>", lambda e: b.config(bg=bg))
+        return b
+
+    def toggle_row(parent, label, get_state, on_click, note=None):
         row = card(parent, pady=(0, 8))
         sw, redraw = make_toggle(row, tk, get_state, on_click)
-        sw.pack(side="right", padx=14, pady=10)
+        sw.pack(side="right", padx=px(14), pady=px(10))
         text = tk.Frame(row, bg=CARD)
-        text.pack(side="left", fill="x", expand=True, padx=(14, 0), pady=10)
+        text.pack(side="left", fill="x", expand=True, padx=(px(14), 0), pady=px(10))
         tk.Label(text, text=label, bg=CARD, fg=TEXT, font=("Segoe UI", 10), anchor="w").pack(fill="x")
         if note:
             tk.Label(text, text=note, bg=CARD, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left",
-                     wraplength=WINDOW_W - 130).pack(fill="x", pady=(2, 0))
+                     wraplength=WINDOW_W - px(330)).pack(fill="x", pady=(2, 0))
+        redraws.append(redraw)
         return redraw
 
-    redraw_sharing = toggle_row("Sharing mode  (F9)", lambda: shield.cfg.get("sharing_mode", False),
-                                 shield.toggle_sharing_mode)
-    # Peek and Selective Reveal as buttons: peek is held, like F8, not switched on and forgotten.
-    actions = tk.Frame(page, bg=BG)
-    actions.pack(fill="x", padx=18, pady=(0, 8))
-    actions.grid_columnconfigure(0, weight=1, uniform="a")
-    actions.grid_columnconfigure(1, weight=1, uniform="a")
-
-    def action_button(col, text):
-        b = tk.Label(actions, text=text, bg=CARD, fg=TEXT, font=("Segoe UI", 9), pady=9, cursor="hand2",
-                     takefocus=1)
-        b.grid(row=0, column=col, sticky="ew", padx=(0, 4) if col == 0 else (4, 0))
-        b.bind("<Enter>", lambda e: b.config(bg="#1d212a"))
-        b.bind("<Leave>", lambda e: b.config(bg=CARD))
-        return b
-
-    peek_btn = action_button(0, "Hold to peek  (F8)")
-    peek_btn.bind("<ButtonPress-1>", lambda e: shield._set_peek(True))
-    peek_btn.bind("<ButtonRelease-1>", lambda e: shield._set_peek(False))
-    reveal_btn = action_button(1, "Show one area  (F10)")
-    for seq in ("<Button-1>", "<space>", "<Return>"):
-        reveal_btn.bind(seq, lambda e: shield.toggle_reveal_select())
+    def section(parent, text):
+        tk.Label(parent, text=text, bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold"), anchor="w").pack(
+            fill="x", padx=PAD, pady=(px(10), px(6)))
 
     def toggle_enabled():
         shield.cfg["enabled"] = not shield.cfg["enabled"]
@@ -1089,100 +1154,130 @@ def run_ui(root, shield, background):
         shield.cfg["capture_exclude"] = not shield.cfg.get("capture_exclude", False)
         save_settings(shield.cfg)
 
-    redraw_capture = toggle_row("Live copy: clear for me, blurred for viewers",
-                                 lambda: shield.cfg.get("capture_exclude", False), toggle_capture_exclude,
-                                 note="You keep reading WhatsApp normally while Zoom, Meet, Teams and "
-                                      "AnyDesk see the blur. Needs Windows 10 (2004) or newer - on older "
-                                      "Windows you get the plain blur.")
+    # ================= Dashboard
+    dash = new_page("Dashboard", "Hide private apps from screen share and remote viewers.")
+    hero = card(dash, pady=(0, 12), bg=HERO, line=HERO_LINE)
+    ring = tk.Canvas(hero, width=px(64), height=px(64), bg=HERO, highlightthickness=0)
+    ring.pack(side="left", padx=px(18), pady=px(18))
+    hero_text = tk.Frame(hero, bg=HERO)
+    hero_text.pack(side="left", fill="x", expand=True, pady=px(16))
+    status_title = tk.Label(hero_text, text="", font=("Segoe UI", 15, "bold"), bg=HERO, fg=TEXT, anchor="w")
+    status_title.pack(fill="x")
+    status_detail = tk.Label(hero_text, text="", font=("Segoe UI", 9), bg=HERO, fg=MUTED, anchor="w",
+                             justify="left", wraplength=WINDOW_W - px(420))
+    status_detail.pack(fill="x", pady=(px(2), px(10)))
 
-    # Advanced: settings most people set once, folded away so the window stays short.
-    adv_head = tk.Label(page, text="", bg=BG, fg=MUTED, font=("Segoe UI", 10, "bold"),
-                        cursor="hand2", anchor="w", takefocus=1)
-    adv_head.pack(fill="x", padx=18, pady=(6, 8))
-    adv = tk.Frame(page, bg=BG)
-
-    adv_open = [False]
-
-    def toggle_advanced(_=None):
-        adv_open[0] = not adv_open[0]
-        if adv_open[0]:
-            adv.pack(fill="x", after=adv_head)
+    def main_action():
+        if not shield.cfg["enabled"]:
+            toggle_enabled()
         else:
-            adv.pack_forget()
-        adv_head.config(text=("▾  Advanced settings" if adv_open[0] else "▸  Advanced settings"))
-        fit_height()
+            shield.toggle_sharing_mode()
 
-    adv_head.config(text="▸  Advanced settings")
-    for seq in ("<Button-1>", "<space>", "<Return>"):
-        adv_head.bind(seq, toggle_advanced)
-    root._toggle_advanced = toggle_advanced
+    main_btn = button(hero_text, "", main_action, primary=True)
+    main_btn.pack(anchor="w")
 
-    # blur strength card
-    strength_card = card(adv, pady=(0, 10))
-    tk.Label(strength_card, text="Blur strength", bg=CARD, fg=TEXT, font=("Segoe UI", 10)).pack(
-        anchor="w", padx=14, pady=(10, 0))
-    # A small sample of what viewers see, instead of a bare number: a blurred chat line under the
-    # same dark tint the blur panel uses (its alpha is the strength).
-    preview = tk.Label(strength_card, bg=CARD, bd=0)
-    preview.pack(padx=14, pady=(6, 0))
-    sample = blur_sample(WINDOW_W - 64, 40)
+    stats = tk.Frame(dash, bg=BG)
+    stats.pack(fill="x", padx=PAD, pady=(0, px(12)))
+    stat_vals = []
+    for i, label in enumerate(("Hidden now", "Apps on your list", "This app uses")):
+        stats.grid_columnconfigure(i, weight=1, uniform="s")
+        c = tk.Frame(stats, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        c.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else px(5), 0 if i == 2 else px(5)))
+        tk.Label(c, text=label, bg=CARD, fg=MUTED, font=("Segoe UI", 8), anchor="w").pack(
+            fill="x", padx=px(12), pady=(px(10), 0))
+        v = tk.Label(c, text="-", bg=CARD, fg=TEXT, font=("Segoe UI", 15, "bold"), anchor="w")
+        v.pack(fill="x", padx=px(12), pady=(0, px(10)))
+        stat_vals.append(v)
 
-    def on_strength(v):
-        shield.cfg["blur_strength"] = int(float(v))
+    acts = tk.Frame(dash, bg=BG)
+    acts.pack(fill="x", padx=PAD, pady=(0, px(12)))
+    acts.grid_columnconfigure(0, weight=1, uniform="a")
+    acts.grid_columnconfigure(1, weight=1, uniform="a")
+    peek_btn = button(acts, "Hold to peek  (F8)", lambda: None)
+    peek_btn.grid(row=0, column=0, sticky="ew", padx=(0, px(5)))
+    peek_btn.unbind("<Button-1>")
+    peek_btn.bind("<ButtonPress-1>", lambda e: shield._set_peek(True))
+    peek_btn.bind("<ButtonRelease-1>", lambda e: shield._set_peek(False))
+    reveal_btn = button(acts, "Show one area  (F10)", shield.toggle_reveal_select)
+    reveal_btn.grid(row=0, column=1, sticky="ew", padx=(px(5), 0))
+
+    toggle_row(dash, "Live copy: clear for me, hidden from viewers",
+               lambda: shield.cfg.get("capture_exclude", False), toggle_capture_exclude,
+               note="You keep using WhatsApp normally while Zoom, Meet, Teams and AnyDesk see a "
+                    "\"Private\" panel. Needs Windows 10 (2004) or newer.")
+
+    # ================= Apps to hide
+    apps = new_page("Apps to hide", "A ticked app is hidden both as the app and as a browser tab.")
+    grid = tk.Frame(apps, bg=BG)
+    grid.pack(fill="x", padx=PAD)
+    for col in range(3):
+        grid.grid_columnconfigure(col, weight=1, uniform="t")
+
+    def extras():
+        """The user's own apps and websites: (raw entry, shown name, kind)."""
+        out = [(p, p[:-4] if p.lower().endswith(".exe") else p, "app") for p in shield.cfg["private_processes"]]
+        return out + [(k, k, "site") for k in shield.cfg["private_title_keywords"]]
+
+    def remove_extra(raw, kind):
+        key = "private_processes" if kind == "app" else "private_title_keywords"
+        shield.cfg[key] = [x for x in shield.cfg[key] if x != raw]
+        shield.cfg["off"] = [o for o in shield.cfg.get("off", []) if o.lower() != raw.lower()]
         save_settings(shield.cfg)
-        if sample is not None:
-            root._blur_preview = sample(int(float(v)))
-            preview.config(image=root._blur_preview)
+        render_ticks()
+        if kind == "site":
+            b_titles.delete("1.0", "end")
+            b_titles.insert("1.0", "\n".join(shield.cfg["private_title_keywords"]))
 
-    strength = tk.Scale(strength_card, from_=80, to=255, orient="horizontal", bg=CARD, fg=TEXT,
-                        highlightthickness=0, troughcolor="#2a2f38", bd=0, length=WINDOW_W - 64,
-                        showvalue=0, command=on_strength)
-    strength.set(int(shield.cfg.get("blur_strength", 150)))
-    strength.pack(padx=14, pady=(6, 0))
-    ends = tk.Frame(strength_card, bg=CARD)
-    ends.pack(fill="x", padx=14, pady=(0, 10))
-    tk.Label(ends, text="Lighter", bg=CARD, fg=MUTED2, font=("Segoe UI", 8)).pack(side="left")
-    tk.Label(ends, text="Solid cover", bg=CARD, fg=MUTED2, font=("Segoe UI", 8)).pack(side="right")
-    on_strength(strength.get())
+    def render_ticks():
+        for w in grid.winfo_children():
+            w.destroy()
+        ticked = set(shield.cfg.get("presets", []))
+        off = {o.lower() for o in shield.cfg.get("off", [])}
+        items = [(name, name, name in ticked, None) for name, _, _ in PRESETS]
+        items += [(raw, shown, raw.lower() not in off, kind) for raw, shown, kind in extras()]
+        for i, (key, shown, on, kind) in enumerate(items):
+            state = {"on": on}
 
-    # lists card
-    lists_card = card(adv, pady=(0, 10))
-    saved = tk.Label(lists_card, text="", bg=CARD, fg=GREEN, font=("Segoe UI", 8))
+            def flip(key=key, state=state, kind=kind):
+                state["on"] = not state["on"]
+                if kind is None:
+                    names = [n for n in shield.cfg.get("presets", []) if n != key]
+                    shield.cfg["presets"] = [n for n, _, _ in PRESETS if n in names or (n == key and state["on"])]
+                else:
+                    rest = [o for o in shield.cfg.get("off", []) if o.lower() != key.lower()]
+                    shield.cfg["off"] = rest if state["on"] else rest + [key]
+                save_settings(shield.cfg)
+
+            tile = tk.Frame(grid, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+            tile.grid(row=i // 3, column=i % 3, sticky="ew", padx=px(3), pady=px(3))
+            tk.Label(tile, image=app_logo(shown, px(18)), bg=CARD).pack(side="left", padx=(px(8), px(6)), pady=px(7))
+            sw, _ = make_toggle(tile, tk, lambda s=state: s["on"], flip, w=px(26), h=px(14))
+            sw.pack(side="right", padx=(0, px(4)))
+            if kind:
+                x = tk.Label(tile, text="✕", bg=CARD, fg=MUTED2, font=("Segoe UI", 8), cursor="hand2")
+                x.pack(side="right", padx=(0, px(2)))
+                x.bind("<Button-1>", lambda e, r=key, k=kind: remove_extra(r, k))
+            tk.Label(tile, text=shown, bg=CARD, fg=TEXT, font=("Segoe UI", 9), anchor="w").pack(
+                side="left", fill="x", expand=True)
+        update_scroll()
+
+    add_row = tk.Frame(apps, bg=BG)
+    add_row.pack(fill="x", padx=PAD, pady=(px(12), 0))
+    saved = tk.Label(add_row, text="", bg=BG, fg=GREEN, font=("Segoe UI", 8))
 
     def flash_saved():
         saved.config(text="Saved")
         root.after(1200, lambda: saved.config(text=""))
 
-    # Apps: picked from the apps that are open right now, so nobody has to know "WhatsApp.Root.exe".
-    apps_head = tk.Frame(lists_card, bg=CARD)
-    apps_head.pack(fill="x", padx=14, pady=(10, 2))
-    tk.Label(apps_head, text="Apps that are always blurred", bg=CARD, fg=MUTED,
-             font=("Segoe UI", 9)).pack(side="left")
-    saved.pack(in_=apps_head, side="right")
-    apps_box = tk.Frame(lists_card, bg=CARD)
-    apps_box.pack(fill="x", padx=14)
-
     def set_apps(names):
         shield.cfg["private_processes"] = names
         save_settings(shield.cfg)
-        render_apps()
+        render_ticks()
         flash_saved()
-
-    def render_apps():
-        for c in apps_box.winfo_children():
-            c.destroy()
-        for name in shield.cfg["private_processes"]:
-            row = tk.Frame(apps_box, bg="#1d2026")
-            row.pack(fill="x", pady=1)
-            tk.Label(row, text=name, bg="#1d2026", fg=TEXT, font=("Segoe UI", 9)).pack(side="left", padx=8, pady=3)
-            x = tk.Label(row, text="✕", bg="#1d2026", fg=MUTED, cursor="hand2", font=("Segoe UI", 9))
-            x.pack(side="right", padx=8)
-            x.bind("<Button-1>", lambda e, n=name: set_apps([p for p in shield.cfg["private_processes"] if p != n]))
-        fit_height()
 
     def pick_app():
         have = {p.lower() for p in shield.cfg["private_processes"]}
-        # never offer this app itself or parts of Windows (blurring Explorer would cover the desktop)
+        # never offer this app itself or parts of Windows (hiding Explorer would cover the desktop)
         have |= {os.path.basename(sys.executable).lower(), "explorer.exe", "textinputhost.exe",
                  "applicationframehost.exe", "shellexperiencehost.exe", "systemsettings.exe",
                  "searchhost.exe", "startmenuexperiencehost.exe"}
@@ -1194,17 +1289,19 @@ def run_ui(root, shield, background):
         top.title("Add an app")
         top.transient(root)
         top.resizable(False, False)
-        tk.Label(top, text="Pick an open app to always blur:", bg=BG, fg=TEXT,
+        tk.Label(top, text="Pick an open app to always hide:", bg=BG, fg=TEXT,
                  font=("Segoe UI", 10)).pack(anchor="w", padx=14, pady=(12, 6))
         lb = tk.Listbox(top, bg=CARD, fg=TEXT, selectbackground=ACCENT, relief="flat", height=10, width=48,
-                        font=("Segoe UI", 9), activestyle="none", highlightthickness=0)
+                        font=("Segoe UI", 9), activestyle="none", highlightthickness=1,
+                        highlightbackground=LINE)
         items = sorted(found.values(), key=lambda v: v[0].lower())
         for exe, title in items:
             lb.insert("end", f"{exe}   -   {title[:40]}")
         lb.pack(padx=14)
         tk.Label(top, text="Or type a program name (for example Slack.exe):", bg=BG, fg=MUTED,
                  font=("Segoe UI", 9)).pack(anchor="w", padx=14, pady=(10, 2))
-        entry = tk.Entry(top, bg=CARD, fg=TEXT, insertbackground="white", relief="flat", font=("Segoe UI", 9))
+        entry = tk.Entry(top, bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat", font=("Segoe UI", 9),
+                         highlightthickness=1, highlightbackground=LINE)
         entry.pack(fill="x", padx=14, ipady=3)
 
         def add(_=None):
@@ -1219,22 +1316,26 @@ def run_ui(root, shield, background):
         entry.bind("<Return>", add)
         row = tk.Frame(top, bg=BG)
         row.pack(fill="x", padx=14, pady=12)
-        tk.Button(row, text="Add", command=add, bg=ACCENT, fg="white", relief="flat", padx=14).pack(side="right")
-        tk.Button(row, text="Cancel", command=top.destroy, bg="#2a2f38", fg="white", relief="flat",
-                  padx=10).pack(side="right", padx=8)
+        button(row, "Add", add, primary=True).pack(side="right")
+        button(row, "Cancel", top.destroy).pack(side="right", padx=8)
         root._add_app_window = top
 
-    tk.Button(lists_card, text="+  Add an app", command=pick_app, bg="#2a2f38", fg="white", relief="flat",
-              padx=10, pady=3, cursor="hand2").pack(anchor="w", padx=14, pady=(6, 0))
+    button(add_row, "+  Add an app", pick_app, primary=True).pack(side="left")
+    button(add_row, "+  Add a website", lambda: show("Websites")).pack(side="left", padx=px(8))
+    saved.pack(side="left", padx=px(8))
 
-    # Browser keywords: plain text, saved on its own a moment after typing stops.
-    tk.Label(lists_card, text="Browser tabs are blurred when their title has one of these words "
-                              "(one per line):", bg=CARD, fg=MUTED, anchor="w", justify="left",
-             wraplength=WINDOW_W - 90, font=("Segoe UI", 9)).pack(fill="x", padx=14, pady=(12, 2))
-    b_titles = tk.Text(lists_card, height=4, bg="#1d2026", fg=TEXT, insertbackground="white", relief="flat",
-                       font=("Consolas", 9))
-    b_titles.pack(fill="x", padx=14, pady=(0, 12))
+    # ================= Websites
+    sites = new_page("Websites", "Hide any website by a word from its browser tab's title - one per line. "
+                                 "Example: Upwork. Facebook, Instagram, Gmail and the others are already "
+                                 "in Apps to hide.")
+    sc_card = card(sites)
+    b_titles = tk.Text(sc_card, height=8, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat",
+                       font=("Consolas", 10), bd=0, padx=px(8), pady=px(6))
+    b_titles.pack(fill="x", padx=px(12), pady=px(12))
     b_titles.insert("1.0", "\n".join(shield.cfg["private_title_keywords"]))
+    SITE_NOTE = "Saved on its own while you type. Each word also shows in Apps to hide."
+    site_saved = tk.Label(sites, text=SITE_NOTE, bg=BG, fg=MUTED2, font=("Segoe UI", 8), anchor="w")
+    site_saved.pack(fill="x", padx=PAD)
     pending = [None]
 
     def save_keywords(_=None):
@@ -1243,7 +1344,9 @@ def run_ui(root, shield, background):
         if words != shield.cfg["private_title_keywords"]:
             shield.cfg["private_title_keywords"] = words
             save_settings(shield.cfg)
-            flash_saved()
+            site_saved.config(text="Saved", fg=GREEN)
+            root.after(1200, lambda: site_saved.winfo_exists() and site_saved.config(text=SITE_NOTE, fg=MUTED2))
+            render_ticks()
 
     def keywords_changed(_=None):
         if pending[0]:
@@ -1252,70 +1355,134 @@ def run_ui(root, shield, background):
 
     b_titles.bind("<KeyRelease>", keywords_changed)
     b_titles.bind("<FocusOut>", save_keywords)
-    render_apps()
+    render_ticks()
 
-    redraw_startup = toggle_row("Start with Windows", startup_enabled, lambda: set_startup(not startup_enabled()),
-                                parent=adv)
-    redraw_enabled = toggle_row("Shield switched on", lambda: shield.cfg["enabled"], toggle_enabled, parent=adv,
-                                note="Keep this on. When it is off nothing is ever blurred and F9 does nothing.")
+    # ================= Hotkeys
+    keys = new_page("Hotkeys", "They work with Zoom, Meet, AnyDesk and any other tool. Only your own keyboard "
+                               "can use them - a remote viewer's keys are ignored.")
+    for key, title, what in (("F9", "Sharing Mode on / off", "Hides your private windows before you share."),
+                             ("F8", "Hold to peek", "Shows everything while you hold the key."),
+                             ("F10", "Show one area", "Pick a part of a hidden window to show, press again to "
+                                                      "cover it.")):
+        r = card(keys, pady=(0, 8))
+        tk.Label(r, text=key, bg=FIELD, fg=ACCENT_TEXT, font=("Consolas", 11, "bold"), width=4,
+                 pady=px(6)).pack(side="left", padx=px(14), pady=px(12))
+        t = tk.Frame(r, bg=CARD)
+        t.pack(side="left", fill="x", expand=True)
+        tk.Label(t, text=title, bg=CARD, fg=TEXT, font=("Segoe UI", 10, "bold"), anchor="w").pack(fill="x")
+        tk.Label(t, text=what, bg=CARD, fg=MUTED, font=("Segoe UI", 9), anchor="w").pack(fill="x")
 
-    tk.Label(page, text="Closing this window keeps the app running in the system tray.",
-             bg=BG, fg=MUTED2, font=("Segoe UI", 8), justify="center").pack(pady=(6, 0))
+    # ================= Settings
+    sets = new_page("Settings", "How the app looks and starts.")
+    section(sets, "Appearance")
+    look = card(sets)
+    tk.Label(look, text="Theme", bg=CARD, fg=TEXT, font=("Segoe UI", 10)).pack(side="left", padx=px(14), pady=px(12))
+    seg = tk.Frame(look, bg=FIELD)
+    seg.pack(side="right", padx=px(14))
+    for name in ("light", "dark"):
+        on = shield.cfg.get("theme", "light") == name
 
-    credit = tk.Frame(page, bg=BG)
-    credit.pack(pady=(4, 12))
-    try:
-        from PIL import Image, ImageTk
-        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-        hx_img = Image.open(os.path.join(base, "hx_logo.png")).resize((16, 16), Image.LANCZOS)
-        root._hx_logo = ImageTk.PhotoImage(hx_img)
-        tk.Label(credit, image=root._hx_logo, bg=BG).pack(side="left", padx=(0, 4))
-    except Exception:
-        pass
-    tk.Label(credit, text=f"By {MAKER}", bg=BG, fg=MUTED2, font=("Segoe UI", 8, "bold")).pack(side="left")
+        def pick(name=name):
+            if shield.cfg.get("theme", "light") != name:
+                shield.cfg["theme"] = name
+                save_settings(shield.cfg)
+                root.after(10, rebuild)
+
+        b = tk.Label(seg, text=name.title(), bg=ACCENT if on else FIELD, fg="white" if on else MUTED,
+                     font=("Segoe UI", 9, "bold" if on else "normal"), padx=px(16), pady=px(4), cursor="hand2")
+        b.pack(side="left", padx=px(2), pady=px(2))
+        b.bind("<Button-1>", lambda e, p=pick: p())
+
+    section(sets, "General")
+    toggle_row(sets, "Start with Windows", startup_enabled, lambda: set_startup(not startup_enabled()))
+    toggle_row(sets, "Shield switched on", lambda: shield.cfg["enabled"], toggle_enabled,
+               note="Keep this on. When it is off nothing is ever hidden and F9 does nothing.")
+    section(sets, "Updates")
+    up = card(sets)
+    tk.Label(up, text=f"Version {VERSION}", bg=CARD, fg=TEXT, font=("Segoe UI", 10)).pack(
+        side="left", padx=px(14), pady=px(12))
+    button(up, "Check for updates", shield.check_update_now).pack(side="right", padx=px(14))
+    tk.Label(sets, text="Closing this window keeps the app running in the system tray.",
+             bg=BG, fg=MUTED2, font=("Segoe UI", 8), anchor="w").pack(fill="x", padx=PAD, pady=(px(8), px(20)))
+
+    def show(name):
+        ui["page"] = name
+        for n, f in pages.items():
+            if n != name:
+                f.pack_forget()
+        pages[name].pack(fill="x", pady=(0, px(16)))
+        paint_nav()
+        canvas.yview_moveto(0)
+        update_scroll()
+
+    root._show_page = show
+
+    cpu = {"proc": None, "next": 0.0, "text": "-"}
+
+    def usage():
+        if time.time() < cpu["next"]:
+            return cpu["text"]
+        cpu["next"] = time.time() + 2
+        try:
+            import psutil
+            if cpu["proc"] is None:
+                cpu["proc"] = psutil.Process()
+                cpu["proc"].cpu_percent(None)
+            pct = cpu["proc"].cpu_percent(None) / (psutil.cpu_count() or 1)
+            mb = cpu["proc"].memory_info().rss / 1048576
+            cpu["text"] = f"{pct:.1f}%  ·  {mb:.0f} MB"
+        except Exception:
+            cpu["text"] = "-"
+        return cpu["text"]
 
     def refresh():
-        for fn in (redraw_sharing, redraw_enabled, redraw_capture, redraw_startup):
+        for fn in redraws:
             fn()
         reveal_btn.config(text="Cover the area again  (F10)" if shield.reveal_rect is not None
                           else "Show one area  (F10)")
         peek_btn.config(fg=AMBER if shield.paused else TEXT)
-        ring.delete("all")
+        sharing = shield.cfg.get("sharing_mode", False)
         if not shield.hook_ok:
             color, title, detail = RED, "Hotkeys unavailable", "F8/F9/F10 won't respond - restart the app"
         elif not shield.cfg["enabled"]:
-            color, title, detail = RED, "Shield switched off", "Nothing is blurred, F9 does nothing"
-        elif not shield.cfg.get("sharing_mode", False):
-            color, title, detail = MUTED2, "Sharing mode off", "Press F9 before you share"
+            color, title, detail = RED, "Shield switched off", "Nothing is hidden and F9 does nothing"
+        elif not sharing:
+            color, title, detail = MUTED2, "Sharing Mode is off", "Press F9 or the button before you share"
         elif shield.paused:
             color, title, detail = AMBER, "Peeking", "Visible to you and anyone sharing"
         elif shield.reveal_rect is not None:
-            color, title, detail = AMBER, "Showing a selected area", "Press F10 again to re-cover it"
-        elif shield.cfg.get("capture_exclude", False) and shield.live_copy and shield.live_copy.supported is False:
-            color, title, detail = GREEN, "Protected", (f"Blurring {windows(shield.covered)} - live copy "
-                                                        "needs a newer Windows")
+            color, title, detail = AMBER, "Showing a selected area", "Press F10 again to cover it"
+        elif shield.cfg.get("capture_exclude", False) and shield.covers and shield.covers.supported is False:
+            color, title, detail = ACCENT, "You're protected", (f"Hiding {windows(shield.covered)} - live copy "
+                                                                "needs a newer Windows")
         elif shield.cfg.get("capture_exclude", False) and shield.live_showing:
-            color, title, detail = GREEN, "Protected", (f"{windows(shield.live_showing)} clear for you, "
-                                                        "blurred for viewers")
+            color, title, detail = ACCENT, "You're protected", (f"{windows(shield.live_showing)} clear for you, "
+                                                                "hidden from viewers")
         elif shield.covered:
-            color, title, detail = GREEN, "Protected", f"Blurring {windows(shield.covered)}"
+            color, title, detail = ACCENT, "You're protected", f"Hiding {windows(shield.covered)} from viewers"
         else:
-            color, title, detail = GREEN, "Protected", "Nothing private open right now"
-        ring.create_oval(4, 4, 48, 48, outline=color, width=3)
-        if color == GREEN:
-            ring.create_line(16, 27, 23, 34, 36, 18, fill=color, width=3, capstyle="round", joinstyle="round")
+            color, title, detail = ACCENT, "You're protected", "Nothing private is open right now"
+        ring.delete("all")
+        r = px(64)
+        ring.create_oval(px(4), px(4), r - px(4), r - px(4), outline=color, width=px(3))
+        if color == ACCENT:
+            ring.create_line(px(21), px(33), px(29), px(41), px(44), px(23), fill=color, width=px(3),
+                             capstyle="round", joinstyle="round")
         elif color == AMBER:
-            ring.create_line(26, 15, 26, 30, fill=color, width=3, capstyle="round")
-            ring.create_oval(24, 34, 28, 38, fill=color, outline="")
+            ring.create_line(px(32), px(18), px(32), px(36), fill=color, width=px(3), capstyle="round")
+            ring.create_oval(px(30), px(41), px(34), px(45), fill=color, outline="")
         else:
-            ring.create_line(18, 18, 34, 34, fill=color, width=3, capstyle="round")
-            ring.create_line(34, 18, 18, 34, fill=color, width=3, capstyle="round")
+            ring.create_line(px(22), px(22), px(42), px(42), fill=color, width=px(3), capstyle="round")
+            ring.create_line(px(42), px(22), px(22), px(42), fill=color, width=px(3), capstyle="round")
         status_title.config(text=title)
-        status_detail.config(text=detail, fg=color)
-        if shield.cfg["enabled"]:
-            turn_on.place_forget()
-        elif not turn_on.winfo_ismapped():
-            turn_on.place(relx=1.0, rely=0.5, x=-14, anchor="e")
+        status_detail.config(text=detail)
+        main_btn.config(text="Switch the shield on" if not shield.cfg["enabled"]
+                        else ("Turn off  ·  F9" if sharing else "Turn on  ·  F9"))
+        stat_vals[0].config(text=str(shield.covered if sharing and shield.cfg["enabled"] else 0))
+        off = {o.lower() for o in shield.cfg.get("off", [])}
+        stat_vals[1].config(text=str(len(shield.cfg.get("presets", [])) +
+                                     sum(1 for raw, _, _ in extras() if raw.lower() not in off)))
+        stat_vals[2].config(text=usage())
 
         was_mapped = update_bar.winfo_ismapped()
         if shield.update_info:
@@ -1325,36 +1492,36 @@ def run_ui(root, shield, background):
                 shield.finish_update()
                 state = shield.update_state
             if state and state[0] == "downloading":
-                text, button = f"Downloading {tag}...  {int(state[1] * 100)}%", None
+                text, btn = f"Downloading {tag}...  {int(state[1] * 100)}%", None
             elif state and state[0] in ("ready", "installing"):
-                text, button = f"Installing {tag} - the app will restart", None
+                text, btn = f"Installing {tag} - the app will restart", None
             elif state and state[0] == "failed":
-                text, button = "Update didn't download", "Open page"
+                text, btn = "Update didn't download", "Open page"
             else:
-                text, button = f"New version {tag} is ready", "Update now" if (
+                text, btn = f"New version {tag} is ready", "Update now" if (
                     shield.update_info[2] and updater.can_self_update()) else "Download"
             update_text.config(text=text)
-            if button:
-                update_btn.config(text=button)
+            if btn:
+                update_btn.config(text=btn)
                 if not update_btn.winfo_ismapped():
-                    update_btn.pack(side="right", padx=12)
+                    update_btn.pack(side="right", padx=px(12))
             else:
                 update_btn.pack_forget()
             if not was_mapped:
-                update_bar.pack(fill="x", padx=18, pady=(4, 10), before=keys)
+                update_bar.pack(fill="x", padx=PAD, pady=(px(16), 0))
+                update_scroll()
+            upd_side.config(text=f"Update {tag} ready", fg=ACCENT_TEXT)
             if not shield._update_toasted:
                 shield._update_toasted = True
                 shield.show_toast(f"Update available: {tag}", ACCENT)
-        elif was_mapped:
-            update_bar.pack_forget()
-        if shield.update_info is not None and not was_mapped:
-            fit_height()
+        else:
+            if was_mapped:
+                update_bar.pack_forget()
+            upd_side.config(text="Check for updates", fg=MUTED)
+        ui["after"] = root.after(300, refresh)
 
-        root.after(300, refresh)
-
+    show(ui["page"])
     refresh()
-    fit_height()
-    return root
 
 
 def start_tray(shield, root):
@@ -1392,8 +1559,7 @@ def start_tray(shield, root):
                          checked=lambda item: startup_enabled()),
         pystray.MenuItem(lambda item: f"Update available: {shield.update_info[0]}"
                          if shield.update_info else "Check for Updates",
-                         lambda *_: shield._pending.put("update") if shield.update_info
-                         else webbrowser.open(f"https://github.com/{UPDATE_REPO}/releases/latest")),
+                         lambda *_: shield._pending.put("update" if shield.update_info else "check_update")),
         pystray.MenuItem("Quit", quit_app),
     )
     on = shield.cfg.get("sharing_mode", False)
@@ -1483,12 +1649,9 @@ def main():
     # installed this version has exited by then).
     threading.Thread(target=lambda: stop.wait(60) or updater.cleanup_downloads(), daemon=True).start()
 
-    # tick() creates/moves/destroys real Tkinter windows (the blur Spots) - Tcl/Tk is not
-    # thread-safe, so this must run on the SAME thread as root.mainloop(), scheduled via
-    # root.after() rather than a background thread with its own timer. Doing Tk work from a
-    # separate thread (the old approach) corrupts Tcl's internal state and crashes the app -
-    # worse the more often Spots are created/destroyed, which Selective Reveal and the
-    # capture-exclude mode both do far more than the original single-Spot-per-window design.
+    # tick() runs on the SAME thread as root.mainloop(), scheduled via root.after() - Tcl/Tk is
+    # not thread-safe. The cover windows themselves live on mirror.Covers' own thread and never
+    # touch Tk; tick() only tells it what to cover.
     def tick_loop():
         if stop.is_set():
             return
