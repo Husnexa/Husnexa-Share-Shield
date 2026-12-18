@@ -842,16 +842,93 @@ BRAND = {"WhatsApp": "#25d366", "WhatsApp Beta": "#25d366", "WhatsApp Business":
 _LOGOS = {}
 
 
-def app_logo(name, size):
-    """A small square picture for an app: its logo from logos/<name>.png if there is one,
-    otherwise a rounded badge in the app's color with its first letter."""
-    key = (name, size)
+def _exe_path(exe):
+    """Full path of a running program with this file name (e.g. Slack.exe), or None."""
+    try:
+        import psutil
+        for p in psutil.process_iter(["name", "exe"]):
+            if (p.info["name"] or "").lower() == exe.lower() and p.info["exe"]:
+                return p.info["exe"]
+    except Exception:
+        pass
+    return None
+
+
+def exe_icon_png(exe):
+    """The program's own icon (the one Windows shows for it), saved once as a PNG in the
+    settings folder so it is still there after the program is closed. None if not found."""
+    folder = os.path.join(APP_DIR, "icons")
+    out = os.path.join(folder, "".join(ch for ch in exe.lower() if ch.isalnum() or ch in "._-") + ".png")
+    if os.path.exists(out):
+        return out
+    path = _exe_path(exe)
+    if not path:
+        return None
+    try:
+        from PIL import Image
+        shell32, gdi = ctypes.windll.shell32, ctypes.windll.gdi32
+        large = wt.HICON()
+        if shell32.ExtractIconExW(path, 0, ctypes.byref(large), None, 1) < 1 or not large:
+            return None
+        n = 48
+        # 64-bit handles: say so, or ctypes cuts them to 32 bits
+        user32.GetDC.restype = wt.HDC
+        gdi.CreateCompatibleDC.restype = wt.HDC
+        gdi.CreateCompatibleDC.argtypes = [wt.HDC]
+        gdi.SelectObject.restype = wt.HGDIOBJ
+        gdi.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
+        user32.DrawIconEx.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, wt.HICON, ctypes.c_int, ctypes.c_int,
+                                      wt.UINT, wt.HBRUSH, wt.UINT]
+        gdi.CreateDIBSection.argtypes = [wt.HDC, ctypes.c_void_p, wt.UINT, ctypes.POINTER(ctypes.c_void_p),
+                                         wt.HANDLE, wt.DWORD]
+        gdi.DeleteObject.argtypes = [wt.HGDIOBJ]
+        gdi.DeleteDC.argtypes = [wt.HDC]
+        user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+        user32.DestroyIcon.argtypes = [wt.HICON]
+        hdc = user32.GetDC(None)
+        mem = gdi.CreateCompatibleDC(hdc)
+
+        class BMI(ctypes.Structure):
+            _fields_ = [("biSize", wt.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                        ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+                        ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", ctypes.c_long),
+                        ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+        bmi = BMI(ctypes.sizeof(BMI), n, -n, 1, 32, 0, 0, 0, 0, 0, 0)
+        bits = ctypes.c_void_p()
+        gdi.CreateDIBSection.restype = wt.HBITMAP
+        dib = gdi.CreateDIBSection(mem, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        old = gdi.SelectObject(mem, dib)
+        user32.DrawIconEx(mem, 0, 0, large, n, n, 0, None, 3)   # DI_NORMAL
+        raw = ctypes.string_at(bits, n * n * 4)
+        gdi.SelectObject(mem, old)
+        img = Image.frombuffer("RGBA", (n, n), raw, "raw", "BGRA", 0, 1)
+        if not any(img.getchannel("A").getdata()):   # an old icon with no alpha: treat it as opaque
+            img.putalpha(255)
+        gdi.DeleteObject(dib)
+        gdi.DeleteDC(mem)
+        user32.ReleaseDC(None, hdc)
+        user32.DestroyIcon(large)
+        os.makedirs(folder, exist_ok=True)
+        img.save(out)
+        return out
+    except Exception:
+        return None
+
+
+def app_logo(name, size, exe=None):
+    """A small square picture for an app: its official logo from logos/<name>.png, or for an
+    app you added yourself the icon of its own program, otherwise a rounded badge in the
+    app's color with its first letter."""
+    key = (name, size, exe)
     if key in _LOGOS:
         return _LOGOS[key]
     from PIL import Image, ImageDraw, ImageFont, ImageTk
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     slug = "".join(ch for ch in name.lower() if ch.isalnum())
     path = os.path.join(base, "logos", slug + ".png")
+    if exe and not os.path.exists(path):
+        path = exe_icon_png(exe) or path
     big = size * 4
     if os.path.exists(path):
         img = Image.open(path).convert("RGBA").resize((size, size), Image.LANCZOS)
@@ -1250,7 +1327,7 @@ def _build(tk, root, shield, ui, sc, icon_font, rebuild):
 
             tile = tk.Frame(grid, bg=CARD, highlightthickness=1, highlightbackground=LINE)
             tile.grid(row=i // 3, column=i % 3, sticky="ew", padx=px(3), pady=px(3))
-            tk.Label(tile, image=app_logo(shown, px(18)), bg=CARD).pack(side="left", padx=(px(8), px(6)), pady=px(7))
+            tk.Label(tile, image=app_logo(shown, px(18), exe=key if kind == "app" else None), bg=CARD).pack(side="left", padx=(px(8), px(6)), pady=px(7))
             sw, _ = make_toggle(tile, tk, lambda s=state: s["on"], flip, w=px(26), h=px(14))
             sw.pack(side="right", padx=(0, px(4)))
             if kind:

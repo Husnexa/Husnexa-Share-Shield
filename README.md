@@ -21,6 +21,7 @@ No code is ever injected into WhatsApp or any other app. Share Shield only place
 - **Sharing Mode (F9)** - off by default; turn it on before you share, off when you're done.
 - **Clear for you, hidden from viewers** - viewers see a plain "Private" panel over the window, while you see a live copy of it that Windows keeps out of screen capture. You keep reading, clicking and typing in WhatsApp as usual.
 - **Pick what to hide with one switch** - WhatsApp, WhatsApp Beta, WhatsApp Business, Facebook, Messenger, Instagram, TikTok, Snapchat, Telegram, Discord, Signal, Gmail, Outlook, X, YouTube, LinkedIn, Threads, Reddit and Pinterest. A switched-on app is hidden both as the desktop app and as a browser tab.
+- **Official logos** - every app in the list shows its own logo, and an app you add yourself shows its own program icon.
 - **Your own apps and websites** - add any open app, or any website by a word from its tab title; they show up in the same list.
 - **Peek, hold to show (F8)** - hold the key down to see everything normally, let go and it is hidden again.
 - **Selective Reveal (F10)** - drag a box over just one chat to show only that part, while the rest stays hidden.
@@ -59,6 +60,8 @@ Questions, problems or ideas: email **[support@husnexa.pk](mailto:support@husnex
 ## License
 
 MIT - see [LICENSE](LICENSE).
+
+App logos in `logos/` come from [Simple Icons](https://simpleicons.org) (CC0). The brands and their logos belong to their owners; they are shown only to name the apps you can hide.
 
 ---
 

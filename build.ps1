@@ -14,6 +14,7 @@ python -m PyInstaller --noconfirm --clean --windowed --name HusnexaShareShield -
   --distpath "$wr\dist" --workpath "$wr\work" --specpath $wr `
   --hidden-import pystray._win32 --hidden-import icon --collect-all psutil `
   --add-data "$PSScriptRoot\hx_logo.png;." `
+  --add-data "$PSScriptRoot\logos;logos" `
   --exclude-module numpy app.py
 if ($LASTEXITCODE -ne 0) { throw "App build failed" }
 
