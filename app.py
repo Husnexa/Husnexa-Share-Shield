@@ -21,6 +21,7 @@ import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -468,7 +469,9 @@ class Shield:
         self._hook = None
         self._hook_cb = None       # keep the ctypes callback alive (GC would crash the hook)
         self._keys_down = set()    # physical keys currently held - stops auto-repeat re-firing
-        self._pending = []         # hotkey actions queued by the hook, drained on the main thread
+        # Actions queued by the keyboard hook, the tray menu thread and the "show window" event
+        # thread, run later on the Tk main thread. SimpleQueue so other threads can add safely.
+        self._pending = queue.SimpleQueue()
         self._muted_notifications = {}  # aumid -> previous Enabled value, while sharing mode is on
         self.reveal_rect = None    # (x,y,w,h) screen rect picked with F10 - stays uncovered
         self._selecting = False    # a Selective Reveal drag-selection is currently on screen
@@ -481,8 +484,15 @@ class Shield:
         # in-app update: None, ("downloading", fraction), ("ready", path), ("installing",) or ("failed",)
         self.update_state = None
         self.closing = False       # set while handing over to the installer - stop protecting
-        if self.cfg.get("sharing_mode", False):
-            self._apply_notification_mute(True)
+        # The user's own Enabled values from before Sharing Mode muted them live inside cfg so
+        # they are written to settings.json: if the app is closed, killed or the PC restarts
+        # while Sharing Mode is on, the next run still knows what to restore - instead of
+        # reading back its own "muted" value and leaving notifications off for good.
+        self._muted_notifications = self.cfg.setdefault("muted_notifications", {})
+        # Re-apply the mute if Sharing Mode was left on, or restore notifications if a saved
+        # mute is left over with Sharing Mode off.
+        if self.cfg.get("sharing_mode", False) or self._muted_notifications:
+            self._apply_notification_mute(self.cfg.get("sharing_mode", False))
 
     def toggle_sharing_mode(self):
         self.cfg["sharing_mode"] = not self.cfg.get("sharing_mode", False)
@@ -525,12 +535,15 @@ class Shield:
         if mute:
             for aumid in NOTIFICATION_AUMIDS:
                 prev = set_app_notifications(aumid, enabled=False)
-                if prev is not None:
+                # Keep the value saved by an earlier run: what the registry holds now may be
+                # our own mute, not the user's choice.
+                if prev is not None and aumid not in self._muted_notifications:
                     self._muted_notifications[aumid] = prev
         else:
-            for aumid, prev in self._muted_notifications.items():
+            for aumid, prev in list(self._muted_notifications.items()):
                 set_app_notifications(aumid, enabled=bool(prev))
             self._muted_notifications.clear()
+        save_settings(self.cfg)
 
     def toggle_peek(self):
         self.paused = not self.paused
@@ -695,17 +708,17 @@ class Shield:
                 if not down:
                     self._keys_down.discard(vk)
                     if not injected and vk == VK_F8:
-                        self._pending.append("peek_off")
+                        self._pending.put("peek_off")
                 else:
                     # Windows re-sends WM_KEYDOWN repeatedly while a key is held (auto-repeat).
                     # Only act on the very first down-event for this key, not every repeat.
                     if not injected and vk not in self._keys_down:
                         if vk == VK_F9:
-                            self._pending.append("sharing")
+                            self._pending.put("sharing")
                         elif vk == VK_F8:
-                            self._pending.append("peek_on")
+                            self._pending.put("peek_on")
                         elif vk == VK_F10:
-                            self._pending.append("reveal")
+                            self._pending.put("reveal")
                     self._keys_down.add(vk)
             return user32.CallNextHookEx(None, nCode, wParam, lParam)
 
@@ -720,10 +733,11 @@ class Shield:
 
     def run_pending_hotkey_actions(self):
         """Called from tick_loop (main thread, outside any hook) - safe to touch Tk here."""
-        if not self._pending:
-            return
-        actions, self._pending = self._pending, []
-        for action in actions:
+        while True:
+            try:
+                action = self._pending.get_nowait()
+            except queue.Empty:
+                return False
             try:
                 if action == "sharing":
                     self.toggle_sharing_mode()
@@ -731,8 +745,18 @@ class Shield:
                     self._set_peek(True)
                 elif action == "peek_off":
                     self._set_peek(False)
+                elif action == "peek_toggle":
+                    self.toggle_peek()
                 elif action == "reveal":
                     self.toggle_reveal_select()
+                elif action == "show":
+                    self.root.deiconify()
+                    self.root.lift()
+                elif action == "update":
+                    self.start_update()
+                elif action == "quit":
+                    self.root.destroy()
+                    return True
             except Exception:
                 pass
 
@@ -1340,24 +1364,26 @@ def start_tray(shield, root):
     except Exception:
         return None
 
+    # These callbacks run on pystray's own thread. Tk is not thread-safe, so anything that
+    # touches a window (the toast, the F10 selection overlay, showing or closing the settings
+    # window, the update) is queued and done by tick_loop on the Tk main thread, like the hotkeys.
     def show(*_):
-        root.deiconify()
-        root.lift()
+        shield._pending.put("show")
 
     def quit_app(*_):
         try:
             tray.stop()
         except Exception:
             pass
-        root.after(0, root.destroy)
+        shield._pending.put("quit")
 
     menu = pystray.Menu(
         pystray.MenuItem("Open settings", show, default=True),
-        pystray.MenuItem("Sharing Mode  (F9)", lambda *_: shield.toggle_sharing_mode(),
+        pystray.MenuItem("Sharing Mode  (F9)", lambda *_: shield._pending.put("sharing"),
                          checked=lambda item: shield.cfg.get("sharing_mode", False)),
-        pystray.MenuItem("Peek  (hold F8)", lambda *_: shield.toggle_peek(),
+        pystray.MenuItem("Peek  (hold F8)", lambda *_: shield._pending.put("peek_toggle"),
                          checked=lambda item: shield.paused),
-        pystray.MenuItem("Selective Reveal  (F10)", lambda *_: shield.toggle_reveal_select(),
+        pystray.MenuItem("Selective Reveal  (F10)", lambda *_: shield._pending.put("reveal"),
                          checked=lambda item: shield.reveal_rect is not None),
         pystray.MenuItem("Shield switched on", lambda *_: (shield.cfg.__setitem__("enabled", not shield.cfg["enabled"]),
                                                 save_settings(shield.cfg)),
@@ -1366,7 +1392,7 @@ def start_tray(shield, root):
                          checked=lambda item: startup_enabled()),
         pystray.MenuItem(lambda item: f"Update available: {shield.update_info[0]}"
                          if shield.update_info else "Check for Updates",
-                         lambda *_: root.after(0, shield.start_update) if shield.update_info
+                         lambda *_: shield._pending.put("update") if shield.update_info
                          else webbrowser.open(f"https://github.com/{UPDATE_REPO}/releases/latest")),
         pystray.MenuItem("Quit", quit_app),
     )
@@ -1398,8 +1424,14 @@ def uninstall():
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
     except OSError:
         pass
-    for p in (os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs", APP_NAME + ".lnk"),
-              os.path.join(os.path.expanduser("~"), "Desktop", APP_NAME + ".lnk")):
+    # The installer puts the Desktop shortcut in the real Desktop folder, which is under
+    # OneDrive when OneDrive backs it up - look there, and in the old ~\Desktop spot too.
+    desktops = {os.path.join(os.path.expanduser("~"), "Desktop")}
+    buf = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf) == 0 and buf.value:  # CSIDL_DESKTOPDIRECTORY
+        desktops.add(buf.value)
+    for p in [os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs", APP_NAME + ".lnk")] + \
+             [os.path.join(d, APP_NAME + ".lnk") for d in desktops]:
         try:
             os.remove(p)
         except OSError:
@@ -1437,7 +1469,7 @@ def main():
     def watch_show_event():
         while True:
             if kernel32.WaitForSingleObject(ev, 1000) == 0:
-                root.after(0, lambda: (root.deiconify(), root.lift()))
+                shield._pending.put("show")   # Tk work belongs on the main thread
 
     threading.Thread(target=watch_show_event, daemon=True).start()
 
@@ -1461,7 +1493,8 @@ def main():
         if stop.is_set():
             return
         try:
-            shield.run_pending_hotkey_actions()
+            if shield.run_pending_hotkey_actions():
+                return   # "quit" destroyed the root window - mainloop is ending
             shield.tick()
         except Exception:
             pass
