@@ -658,8 +658,8 @@ class Shield:
         path = self.update_state[1]
         self.update_state = ("installing",)
         self.closing = True
-        self.release_all()
         try:
+            self.release_all()
             updater.run_installer(path, os.path.dirname(sys.executable), startup_enabled())
         except Exception:
             self.closing = False
@@ -1447,6 +1447,9 @@ def main():
     # The UI's own 300ms refresh() loop (main thread) just reads shield.update_info.
     threading.Thread(target=update_check_loop, daemon=True,
                      args=(shield.set_update, stop)).start()
+    # A minute after start, delete installers an earlier update left in TEMP (the one that just
+    # installed this version has exited by then).
+    threading.Thread(target=lambda: stop.wait(60) or updater.cleanup_downloads(), daemon=True).start()
 
     # tick() creates/moves/destroys real Tkinter windows (the blur Spots) - Tcl/Tk is not
     # thread-safe, so this must run on the SAME thread as root.mainloop(), scheduled via
