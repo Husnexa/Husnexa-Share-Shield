@@ -114,29 +114,36 @@ def install(dest, startup, shortcuts, launch):
                 log(f"could not start the old app: {e2}")
         raise
 
-    if shortcuts:
-        start_menu = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs", APP_NAME + ".lnk")
-        make_shortcut(start_menu, exe, dest)
-        make_shortcut(os.path.join(os.path.expanduser("~"), "Desktop", APP_NAME + ".lnk"), exe, dest)
+    # The files are in place now: whatever happens below, start the app if asked, so a
+    # failed shortcut or registry write never leaves the user without it.
+    try:
+        if shortcuts:
+            start_menu = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs", APP_NAME + ".lnk")
+            make_shortcut(start_menu, exe, dest)
+            make_shortcut(os.path.join(os.path.expanduser("~"), "Desktop", APP_NAME + ".lnk"), exe, dest)
 
-    if startup:
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            winreg.SetValueEx(k, APP_ID, 0, winreg.REG_SZ, f'"{exe}" --background')
+        if startup:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+                winreg.SetValueEx(k, APP_ID, 0, winreg.REG_SZ, f'"{exe}" --background')
 
-    size_kb = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(dest) for f in fs) // 1024
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as k:
-        for name, val in (("DisplayName", APP_NAME), ("DisplayVersion", VERSION), ("Publisher", "Husnexa"),
-                          ("InstallLocation", dest), ("DisplayIcon", exe),
-                          ("UninstallString", f'"{exe}" --uninstall')):
-            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, val)
-        winreg.SetValueEx(k, "NoModify", 0, winreg.REG_DWORD, 1)
-        winreg.SetValueEx(k, "NoRepair", 0, winreg.REG_DWORD, 1)
-        winreg.SetValueEx(k, "EstimatedSize", 0, winreg.REG_DWORD, int(size_kb))
-    log("registry written")
+        size_kb = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(dest) for f in fs) // 1024
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as k:
+            for name, val in (("DisplayName", APP_NAME), ("DisplayVersion", VERSION), ("Publisher", "Husnexa"),
+                              ("InstallLocation", dest), ("DisplayIcon", exe),
+                              ("UninstallString", f'"{exe}" --uninstall')):
+                winreg.SetValueEx(k, name, 0, winreg.REG_SZ, val)
+            winreg.SetValueEx(k, "NoModify", 0, winreg.REG_DWORD, 1)
+            winreg.SetValueEx(k, "NoRepair", 0, winreg.REG_DWORD, 1)
+            winreg.SetValueEx(k, "EstimatedSize", 0, winreg.REG_DWORD, int(size_kb))
+        log("registry written")
 
-    if launch:
-        start_app(exe, dest)
-        log("app started")
+    finally:
+        if launch:
+            try:
+                start_app(exe, dest)
+                log("app started")
+            except Exception as e:
+                log(f"could not start the app: {e}")
     return exe
 
 
