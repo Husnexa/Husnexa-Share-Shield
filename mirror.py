@@ -104,6 +104,9 @@ dwmapi.DwmUnregisterThumbnail.argtypes = [wt.HANDLE]
 dwmapi.DwmUnregisterThumbnail.restype = ctypes.c_long
 dwmapi.DwmUpdateThumbnailProperties.argtypes = [wt.HANDLE, ctypes.POINTER(DWM_THUMBNAIL_PROPERTIES)]
 dwmapi.DwmUpdateThumbnailProperties.restype = ctypes.c_long
+user32.UpdateWindow.argtypes = [wt.HWND]
+dwmapi.DwmFlush.argtypes = []
+dwmapi.DwmFlush.restype = ctypes.c_long
 
 WS_POPUP = 0x80000000
 WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x80000, 0x20, 0x80, 0x08000000
@@ -248,6 +251,7 @@ class _Cover:
         if not wr or not fr:
             self.hide()
             return
+        fresh = not self.shown
         while len(self.panels) > len(rects):
             user32.DestroyWindow(self.panels.pop())
         while len(self.panels) < len(rects):
@@ -255,9 +259,6 @@ class _Cover:
             if not p:
                 break
             self.panels.append(p)
-        for p, (x, y, w, h) in zip(self.panels, rects):
-            user32.SetWindowPos(p, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW)
-        self.shown = True
         if live and self.copy is None and mgr.supported is not False:
             copy = _Copy(self.target, mgr.hinst, set(self.panels))
             if copy.excluded:
@@ -266,6 +267,16 @@ class _Cover:
             else:
                 copy.destroy()
                 mgr.supported = False   # never show a copy Windows won't hide
+        if fresh and live and self.copy:
+            # Coming back (e.g. switching to a private browser tab): show the copy first and let
+            # Windows draw one frame of it, so the panel underneath never flashes at the user.
+            self.copy.show(wr, fr)
+            dwmapi.DwmFlush()
+        for p, (x, y, w, h) in zip(self.panels, rects):
+            user32.SetWindowPos(p, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+            if fresh:
+                user32.UpdateWindow(p)   # painted at once, never shown blank
+        self.shown = True
         if self.copy:
             if live:
                 self.copy.show(wr, fr)
