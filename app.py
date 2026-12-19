@@ -128,6 +128,16 @@ DWMWA_EXTENDED_FRAME_BOUNDS = 9
 VK_F8 = 0x77
 VK_F9 = 0x78
 VK_F10 = 0x79
+VK_S, VK_SNAPSHOT = 0x53, 0x2C
+VK_LWIN, VK_RWIN = 0x5B, 0x5C
+VK_SHIFT, VK_LSHIFT, VK_RSHIFT = 0x10, 0xA0, 0xA1
+VK_MASK = 0xE8          # unassigned key: tapped so a swallowed Win+key doesn't open Start
+KEYEVENTF_KEYUP = 0x2
+
+
+def _tap_mask_key():
+    user32.keybd_event(VK_MASK, 0, 0, 0)
+    user32.keybd_event(VK_MASK, 0, KEYEVENTF_KEYUP, 0)
 
 # WDA_EXCLUDEFROMCAPTURE: a window with this display affinity renders as normal on the real,
 # physical screen but shows up black/excluded in most screen-capture APIs (Windows Graphics
@@ -484,6 +494,7 @@ class Shield:
         # in-app update: None, ("downloading", fraction), ("ready", path), ("installing",) or ("failed",)
         self.update_state = None
         self._checking_update = False   # a tray "Check for Updates" is running
+        self._snipping = False          # the user's own screenshot overlay is open (snip.py)
         self.closing = False       # set while handing over to the installer - stop protecting
         # The user's own Enabled values from before Sharing Mode muted them live inside cfg so
         # they are written to settings.json: if the app is closed, killed or the PC restarts
@@ -721,6 +732,15 @@ class Shield:
                 else:
                     # Windows re-sends WM_KEYDOWN repeatedly while a key is held (auto-repeat).
                     # Only act on the very first down-event for this key, not every repeat.
+                    if not injected and self._is_snip_key(vk):
+                        # The user's own screenshot while Sharing Mode is on: Windows would
+                        # capture the grey Private panels, so this app takes it instead (snip.py).
+                        # The key is swallowed so Windows' own snip doesn't start as well.
+                        if vk not in self._keys_down:
+                            self._pending.put("snip")
+                            self._keys_down.add(vk)
+                        _tap_mask_key()   # so letting go of Win doesn't open the Start menu
+                        return 1
                     if not injected and vk not in self._keys_down:
                         if vk == VK_F9:
                             self._pending.put("sharing")
@@ -734,6 +754,48 @@ class Shield:
         self._hook_cb = HOOKPROC(proc)
         self._hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._hook_cb, None, 0)
         self.hook_ok = bool(self._hook)
+
+    def _is_snip_key(self, vk):
+        """Win+Shift+S or Print Screen, while the shield is actually hiding something."""
+        if not (self.cfg["enabled"] and self.cfg.get("sharing_mode", False) and not self.paused):
+            return False
+        if vk == VK_SNAPSHOT:
+            return True
+        k = self._keys_down
+        return (vk == VK_S and bool(k & {VK_LWIN, VK_RWIN})
+                and bool(k & {VK_SHIFT, VK_LSHIFT, VK_RSHIFT}))
+
+    def start_snip(self):
+        """Tk thread: take the picture (hidden windows included, see snip.py) and open the snip
+        overlay; the result goes to the clipboard and Pictures\\Screenshots."""
+        if self._snipping:
+            return
+        self._snipping = True
+        try:
+            import snip
+            targets = [h for h, t, e, m in list_windows(self.skip)
+                       if not m and is_private(self.cfg, t, e)]
+            shot, origin = snip.grab(targets)
+        except Exception:
+            self._snipping = False
+            self.show_toast("Couldn't take the screenshot", AMBER)
+            return
+
+        def done(img):
+            self._snipping = False
+            if img is None:
+                return
+            try:
+                snip.to_clipboard(img)
+                snip.save(img)
+                self.show_toast("Screenshot copied - also saved in Pictures\\Screenshots", GREEN)
+            except Exception:
+                self.show_toast("Couldn't save the screenshot", AMBER)
+
+        try:
+            snip.open_overlay(self.root, shot, origin, done)
+        except Exception:
+            self._snipping = False
 
     def remove_hotkeys(self):
         if self._hook:
@@ -758,6 +820,8 @@ class Shield:
                     self.toggle_peek()
                 elif action == "reveal":
                     self.toggle_reveal_select()
+                elif action == "snip":
+                    self.start_snip()
                 elif action == "show":
                     self.root.deiconify()
                     self.root.lift()
