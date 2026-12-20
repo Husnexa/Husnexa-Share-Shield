@@ -2,6 +2,8 @@
 
 A small Windows tray app that hides WhatsApp (and anything else you pick) from screen sharing and remote access - Zoom, Google Meet, Teams, AnyDesk, RustDesk, FatimaDesk, or anything else - while **you** keep seeing and using it normally.
 
+![Share Shield demo: your screen keeps the chat, the meeting sees a Private panel](screenshots/demo.gif)
+
 | Dashboard (light) | Dashboard (dark) |
 |---|---|
 | ![Dashboard, light theme](screenshots/dashboard-light.png) | ![Dashboard, dark theme](screenshots/dashboard-dark.png) |
