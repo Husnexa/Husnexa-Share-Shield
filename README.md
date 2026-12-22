@@ -28,7 +28,7 @@ No code is ever injected into WhatsApp or any other app. Share Shield only place
 - **Peek, hold to show (F8)** - hold the key down to see everything normally, let go and it is hidden again.
 - **Selective Reveal (F10)** - drag a box over just one chat to show only that part, while the rest stays hidden.
 - **Your own screenshots stay clear** - Windows treats a screenshot like a screen share, so with Sharing Mode on, Win+Shift+S would only capture the "Private" panels. Share Shield takes the screenshot itself instead: drag a box (or click once for the whole screen) and you get the picture exactly as you see it, WhatsApp included, copied to the clipboard and saved in Pictures\Screenshots. The snip screen is hidden from capture, so viewers never see it. Works with Win+Shift+S and Print Screen.
-- **Physical-keyboard only** - a remote viewer who has control of your PC cannot press F8/F9/F10 on their end; only your own physical keyboard works, checked with Windows' own "injected input" flag.
+- **Remote key presses are ignored** - remote tools normally send key presses that Windows marks as "injected", and F8/F9/F10 ignore those. The buttons in the Share Shield window still work with a mouse, so someone who controls your PC could click them: keep an eye on the screen while they do.
 - **Light and dark theme** - light by default, dark in Settings, both in the Husnexa logo colors.
 - **Updates from inside the app** - when a new version is out, one click downloads and installs it.
 - Runs quietly in the system tray, can start with Windows, and uses very little CPU and memory.
@@ -54,7 +54,7 @@ This produces `dist\HusnexaShareShield.exe` (the app) and `dist\HusnexaShareShie
 
 ## How it works
 
-Share Shield lists your top-level windows and finds the ones that match your list, by program name or by browser-tab title. On top of each it places two click-through windows that belong to it, so Windows moves and raises them together with it in one step: a "Private" panel, which screen capture sees, and above it a live copy (a DWM thumbnail, the same picture Alt+Tab uses) that is excluded from capture with `SetWindowDisplayAffinity`. A low-level keyboard hook listens for F8/F9/F10 (and, with Sharing Mode on, Win+Shift+S and Print Screen, whose picture it builds itself with `PrintWindow`) and checks Windows' `LLKHF_INJECTED` flag on every keypress, so only genuine physical key presses - never a remote viewer's - can control it.
+Share Shield lists your top-level windows and finds the ones that match your list, by program name or by browser-tab title. On top of each it places two click-through windows that belong to it, so Windows moves and raises them together with it in one step: a "Private" panel, which screen capture sees, and above it a live copy (a DWM thumbnail, the same picture Alt+Tab uses) that is excluded from capture with `SetWindowDisplayAffinity`. A low-level keyboard hook listens for F8/F9/F10 (and, with Sharing Mode on, Win+Shift+S and Print Screen, whose picture it builds itself with `PrintWindow`) and checks Windows' `LLKHF_INJECTED` flag on every keypress and ignores the ones that are marked as injected, which is how remote tools normally send them.
 
 ## Support
 
