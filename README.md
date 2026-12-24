@@ -38,7 +38,7 @@ No code is ever injected into WhatsApp or any other app. Share Shield only place
 - **Your own screenshots stay clear** - Windows treats a screenshot like a screen share, so with Sharing Mode on, Win+Shift+S would only capture the "Private" panels. Share Shield takes the screenshot itself instead: drag a box (or click once for the whole screen) and you get the picture exactly as you see it, WhatsApp included, copied to the clipboard and saved in Pictures\Screenshots. The snip screen is hidden from capture, so viewers never see it. If the picture shows a hidden app while a remote-control app such as AnyDesk, RustDesk or TeamViewer is running, it is only saved to the folder and not copied, because those apps can pass your clipboard to the viewer. Works with Win+Shift+S and Print Screen.
 - **Remote key presses are ignored** - remote tools normally send key presses that Windows marks as "injected", and F8/F9/F10 ignore those. The buttons in the Share Shield window still work with a mouse, so someone who controls your PC could click them: keep an eye on the screen while they do.
 - **Light and dark theme** - light by default, dark in Settings, both in the Husnexa logo colors.
-- **Updates from inside the app** - when a new version is out, one click downloads and installs it. If Sharing Mode is on, it waits until you turn it off.
+- **Updates from inside the app** - the app looks for a new version every hour and tells you once when there is one; one click downloads and installs it. If Sharing Mode is on, it waits until you turn it off.
 - Runs quietly in the system tray, can start with Windows, and uses very little CPU and memory.
 
 ## Limits

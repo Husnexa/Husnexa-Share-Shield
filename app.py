@@ -408,7 +408,7 @@ def _version_tuple(v):
 
 
 PROBLEM_AFTER = 0.7                     # seconds a private window may stay uncovered before the alarm
-UPDATE_RECHECK = 6 * 3600               # seconds between checks once one has succeeded
+UPDATE_RECHECK = 3600                   # seconds between checks once one has succeeded
 UPDATE_RETRY = (60, 300, 900, 1800)     # waits after 1, 2, 3, 4+ failed checks in a row
 
 
@@ -521,6 +521,7 @@ class Shield:
         # in-app update: None, ("downloading", fraction), ("ready", path), ("installing",) or ("failed",)
         self.update_state = None
         self._checking_update = False   # a tray "Check for Updates" is running
+        self._announced = None     # the release the user has already been told about
         self._snipping = False          # the user's own screenshot overlay is open (snip.py)
         self.closing = False       # set while handing over to the installer - stop protecting
         # The user's own Enabled values from before Sharing Mode muted them live inside cfg so
@@ -713,6 +714,7 @@ class Shield:
     def _update_checked(self, result):
         self._checking_update = False
         if result:
+            self._announced = result[0]
             self.show_toast(f"Update {result[0]} available - press Download", ACCENT)
             self.root.deiconify()
             self.root.lift()
@@ -727,6 +729,15 @@ class Shield:
             if self.update_state == ("failed",):
                 self.update_state = None
         self.update_info = (tag, url, installer)
+
+    def announce_update(self):
+        """Say once that a newer release was found: the window is usually closed, and its blue bar
+        with it. Never while Sharing Mode is on, where viewers would see the message too."""
+        if (not self.update_info or self.update_info[0] == self._announced or self._checking_update
+                or self.update_state or self._snipping or self.protecting()):
+            return
+        self._announced = self.update_info[0]
+        self.show_toast(f"Update {self._announced} is available - open Share Shield to install it", ACCENT, 7000)
 
     def start_update(self):
         """The Download button: fetch the new installer in the background and run it. Falls back
@@ -1959,6 +1970,7 @@ def main():
         try:
             if shield.run_pending_hotkey_actions():
                 return   # "quit" destroyed the root window - mainloop is ending
+            shield.announce_update()
         except Exception:
             pass
         shield.safe_tick()

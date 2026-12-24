@@ -2,6 +2,9 @@
 
 Installers for every version are on the [Releases](https://github.com/Husnexa/Husnexa-Share-Shield/releases) page.
 
+## 1.3.10 - 2026-12-24
+- The app looks for a new version every hour instead of every 6 hours, and shows a short message when it finds one (never while Sharing Mode is on).
+
 ## 1.3.9 - 2026-12-24
 
 ### Fixed

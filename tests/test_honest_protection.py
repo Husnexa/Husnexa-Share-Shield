@@ -75,6 +75,50 @@ class SharingModeTests(SettingsFolder):
         self.assertTrue(make_shield(sharing_mode=False).can_install_update())
 
 
+class UpdateNoticeTests(unittest.TestCase):
+    def shield(self, **cfg):
+        s = make_shield(**cfg)
+        s._announced, s._checking_update = None, False
+        s.update_info = ("v9.9.9", "url", None)
+        return s
+
+    def test_told_once_per_release(self):
+        s = self.shield()
+        s.announce_update()
+        s.announce_update()
+        self.assertEqual(s.show_toast.call_count, 1)
+        self.assertIn("v9.9.9", s.show_toast.call_args.args[0])
+        s.update_info = ("v9.9.10", "url", None)
+        s.announce_update()
+        self.assertEqual(s.show_toast.call_count, 2)
+
+    def test_waits_until_sharing_mode_is_off(self):
+        s = self.shield(sharing_mode=True)
+        s.announce_update()
+        s.show_toast.assert_not_called()
+        s.cfg["sharing_mode"] = False
+        s.announce_update()
+        s.show_toast.assert_called_once()
+
+    def test_silent_without_news_or_when_the_user_already_knows(self):
+        for name, value in (("update_info", None), ("_checking_update", True), ("update_state", ("downloading", 0)),
+                            ("_snipping", True), ("_announced", "v9.9.9")):
+            s = self.shield()
+            setattr(s, name, value)
+            s.announce_update()
+            s.show_toast.assert_not_called()
+
+    def test_manual_check_does_not_repeat_the_message(self):
+        s = self.shield()
+        s.root = mock.Mock()
+        s._update_checked(s.update_info)
+        s.announce_update()
+        s.show_toast.assert_called_once()
+
+    def test_looks_every_hour(self):
+        self.assertEqual(app.UPDATE_RECHECK, 3600)
+
+
 class TickTests(unittest.TestCase):
     def run_tick(self, s, windows, covered):
         s.covers = mock.Mock()
