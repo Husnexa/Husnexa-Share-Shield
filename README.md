@@ -28,7 +28,7 @@ No code is ever injected into WhatsApp or any other app. Share Shield only place
 ## Features
 
 - **Sharing Mode (F9)** - off by default; turn it on before you share, off when you're done.
-- **Clear for you, hidden from viewers** - viewers see a plain "Private" panel over the window. Switch on **Live copy** on the Dashboard and you see a live copy of it that Windows keeps out of screen capture, so you keep reading, clicking and typing in WhatsApp as usual. With Live copy off you see the panel too.
+- **Clear for you, hidden from viewers** - viewers see a plain "Private" panel over the window. You see a live copy of the window that Windows keeps out of screen capture, so you keep reading, clicking and typing in WhatsApp as usual. Prefer to see the panel yourself too? Switch **Live copy** off on the Dashboard.
 - **An honest status** - the Dashboard and the tray icon show what is really covered. If a private window can't be hidden, or the shield is switched off, the app says so in red.
 - **Pick what to hide with one switch** - WhatsApp, WhatsApp Beta, WhatsApp Business, Facebook, Messenger, Instagram, TikTok, Snapchat, Telegram, Discord, Signal, Gmail, Outlook, X, YouTube, LinkedIn, Threads, Reddit and Pinterest. A switched-on app is hidden both as the desktop app and as a browser tab.
 - **Official logos** - every app in the list shows its own logo, and an app you add yourself shows its own program icon.
@@ -55,7 +55,7 @@ Good to know before you rely on it:
 
 1. Download [`HusnexaShareShield-Setup.exe`](https://github.com/Husnexa/Husnexa-Share-Shield/releases/latest/download/HusnexaShareShield-Setup.exe) (all versions are on the [Releases](https://github.com/Husnexa/Husnexa-Share-Shield/releases) page).
 2. Run it and follow the installer.
-3. Share Shield starts in the system tray. Open it and switch on **Live copy** on the Dashboard if you want hidden windows to stay clear for you.
+3. Share Shield starts in the system tray.
 4. Press **F9** before you share your screen.
 
 The live copy needs Windows 10 version 2004 or newer. On older Windows you see the "Private" panel too, just like viewers do.

@@ -2,6 +2,9 @@
 
 Installers for every version are on the [Releases](https://github.com/Husnexa/Husnexa-Share-Shield/releases) page.
 
+## 1.3.11 - 2026-12-24
+- Live copy is on from the start for new users: hidden windows stay clear for you, and viewers see the "Private" panel. If you already use the app, your own setting stays as it is.
+
 ## 1.3.10 - 2026-12-24
 - The app looks for a new version every hour instead of every 6 hours, and shows a short message when it finds one (never while Sharing Mode is on).
 

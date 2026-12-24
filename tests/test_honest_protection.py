@@ -282,6 +282,14 @@ class SettingsTests(SettingsFolder):
     def test_first_start_is_no_problem(self):
         self.assertNotIn("settings_problem", app.load_settings())
 
+    def test_live_copy_is_on_for_new_users(self):
+        self.assertIs(app.load_settings()["capture_exclude"], True)
+
+    def test_live_copy_keeps_the_choice_of_existing_users(self):
+        for choice in (True, False):
+            app.save_settings({**app.load_settings(), "capture_exclude": choice})
+            self.assertIs(app.load_settings()["capture_exclude"], choice)
+
     def test_damaged_file_uses_the_backup(self):
         cfg = app.load_settings()
         cfg.update(private_processes=["Slack.exe"], sharing_mode=True, muted_notifications={"A": 1})

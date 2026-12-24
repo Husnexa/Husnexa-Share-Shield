@@ -73,7 +73,7 @@ SPLIT_BY_TITLE = {
 DEFAULTS = {
     "enabled": True,
     "sharing_mode": False,
-    "capture_exclude": False,
+    "capture_exclude": True,    # "Live copy" on the Dashboard: hidden windows stay clear for the user
     "blur_strength": 150,
     "theme": "light",           # look of the settings window: "light" or "dark"
     "presets": ["WhatsApp", "WhatsApp Beta", "WhatsApp Business", "Facebook", "Messenger", "Instagram", "TikTok", "Snapchat",
