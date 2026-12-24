@@ -1,0 +1,14 @@
+name: Idea
+description: Suggest an app to add to the list, or anything that would make Share Shield better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Share Shield to do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: When would it help you?

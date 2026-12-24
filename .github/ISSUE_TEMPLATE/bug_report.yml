@@ -1,0 +1,37 @@
+name: Something doesn't work
+description: A window was not hidden, a key did nothing, or anything else that went wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Issues are public. Please don't add screenshots that show your chats or other private content."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it again
+      placeholder: "1. Turn Sharing Mode on with F9\n2. ..."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Share Shield version
+      description: Shown at the bottom left of the app window
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+  - type: input
+    id: sharing
+    attributes:
+      label: Screen-sharing or remote app
+      placeholder: Google Meet in Chrome, AnyDesk, ...

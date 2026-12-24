@@ -177,7 +177,7 @@ def gui():
     BG, FG = "#14161a", "#e6e9ef"
     tk.Label(root, text="Husnexa Share Shield", font=("Segoe UI", 22, "bold"), bg=BG, fg=FG).pack(pady=(18, 0))
     tk.Label(root, text="Keeps your personal chats off the screen when you share your screen.\n"
-                        "You see everything normally. The viewer does not.",
+                        "Press F9 before you share. Viewers see a \"Private\" panel instead.",
              bg=BG, fg="#9aa3b2", font=("Segoe UI", 10)).pack(pady=(4, 14))
     v_start, v_short = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
     for text, var in (("Start automatically when Windows starts (recommended)", v_start),

@@ -24,7 +24,10 @@ fails (older Windows) there is no copy and you see the panel too - viewers never
 
 The windows live on one background thread with its own message loop. (Owned windows of another
 program share input with their owner's thread; a thread that only pumps messages keeps that
-harmless.) The Tk thread only says what to cover (cover()).
+harmless.) The Tk thread only says WHICH windows to cover (cover()). Where they are is measured
+here, right before the covers are placed, so the panel viewers see follows a dragged window as
+closely as the copy does. covered() says which windows really are covered, so the app never has
+to assume it.
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -105,6 +108,8 @@ dwmapi.DwmUnregisterThumbnail.restype = ctypes.c_long
 dwmapi.DwmUpdateThumbnailProperties.argtypes = [wt.HANDLE, ctypes.POINTER(DWM_THUMBNAIL_PROPERTIES)]
 dwmapi.DwmUpdateThumbnailProperties.restype = ctypes.c_long
 user32.UpdateWindow.argtypes = [wt.HWND]
+user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 dwmapi.DwmFlush.argtypes = []
 dwmapi.DwmFlush.restype = ctypes.c_long
 
@@ -147,6 +152,40 @@ def _frame_rect(hwnd):
                                     ctypes.sizeof(r)) != 0:
         return _window_rect(hwnd)
     return r.left, r.top, r.right, r.bottom
+
+
+def _title(hwnd):
+    n = user32.GetWindowTextLengthW(hwnd)
+    if n <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(hwnd, buf, n + 1)
+    return buf.value
+
+
+def subtract_rect(full, hole):
+    """Split `full` (x,y,w,h) into up to 4 rects that cover it minus `hole` - a picture-frame
+    mask, used to leave a hand-picked area of a private window uncovered (Selective Reveal)."""
+    if hole is None:
+        return [full]
+    fx, fy, fw, fh = full
+    fx2, fy2 = fx + fw, fy + fh
+    hx, hy, hw, hh = hole
+    hx2, hy2 = hx + hw, hy + hh
+    ix1, iy1 = max(fx, hx), max(fy, hy)
+    ix2, iy2 = min(fx2, hx2), min(fy2, hy2)
+    if ix1 >= ix2 or iy1 >= iy2:
+        return [full]
+    rects = []
+    if iy1 > fy:
+        rects.append((fx, fy, fw, iy1 - fy))
+    if iy2 < fy2:
+        rects.append((fx, iy2, fw, fy2 - iy2))
+    if ix1 > fx:
+        rects.append((fx, iy1, ix1 - fx, iy2 - iy1))
+    if ix2 < fx2:
+        rects.append((ix2, iy1, fx2 - ix2, iy2 - iy1))
+    return rects
 
 
 def _new_window(cls, owner, hinst, ours=()):
@@ -229,6 +268,7 @@ class _Cover:
         self.panels = []
         self.copy = None
         self.shown = False
+        self.ok = False            # nothing of the window is open to viewers right now
         self.idle_since = None
 
     def alive(self):
@@ -243,40 +283,60 @@ class _Cover:
             self.copy.hide()
         self.shown = False
 
-    def show(self, rects, live, mgr):
+    def show(self, hole, live, mgr):
+        """Cover the window where it is right now, except `hole` (Selective Reveal)."""
+        self.ok = False
         if user32.IsIconic(self.target):
-            self.hide()
+            if self.shown:
+                self.hide()
+            self.ok = True             # minimized: there is nothing to see
             return
         wr, fr = _window_rect(self.target), _frame_rect(self.target)
         if not wr or not fr:
             self.hide()
             return
+        full = (fr[0], fr[1], fr[2] - fr[0], fr[3] - fr[1])
+        if full[2] < 4 or full[3] < 4:
+            self.hide()
+            self.ok = True
+            return
+        rects = subtract_rect(full, hole)
         fresh = not self.shown
-        while len(self.panels) > len(rects):
-            user32.DestroyWindow(self.panels.pop())
+        new = set()
         while len(self.panels) < len(rects):
             p = _new_window(PANEL_CLASS, self.target, mgr.hinst)   # right above the window: under the copy
             if not p:
                 break
             self.panels.append(p)
+            new.add(p)
         if live and self.copy is None and mgr.supported is not False:
             copy = _Copy(self.target, mgr.hinst, set(self.panels))
             if copy.excluded:
                 mgr.supported = True
                 self.copy = copy
             else:
+                made = bool(copy.hwnd)
                 copy.destroy()
-                mgr.supported = False   # never show a copy Windows won't hide
+                if made:
+                    mgr.supported = False   # never show a copy Windows won't hide
+                # else the window itself couldn't be made just now: try again next frame
         if fresh and live and self.copy:
             # Coming back (e.g. switching to a private browser tab): show the copy first and let
             # Windows draw one frame of it, so the panel underneath never flashes at the user.
             self.copy.show(wr, fr)
             dwmapi.DwmFlush()
+        placed = 0
         for p, (x, y, w, h) in zip(self.panels, rects):
-            user32.SetWindowPos(p, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW)
-            if fresh:
+            if user32.SetWindowPos(p, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW) \
+                    and user32.IsWindowVisible(p):
+                placed += 1
+            if fresh or p in new:
                 user32.UpdateWindow(p)   # painted at once, never shown blank
+        # Only once the panels above are in place: dropping them first would open a gap.
+        while len(self.panels) > len(rects):
+            user32.DestroyWindow(self.panels.pop())
         self.shown = True
+        self.ok = placed == len(rects)
         if self.copy:
             if live:
                 self.copy.show(wr, fr)
@@ -320,14 +380,29 @@ def _panel_proc(hwnd, msg, wp, lp):
 
 
 _GDI = {}
+# Window classes live as long as the process, so their callbacks must too: a second Covers (after
+# a failed update, or when the worker had to be restarted) uses the classes the first registered.
+_PROCS = {PANEL_CLASS: WNDPROC(_panel_proc),
+          COPY_CLASS: WNDPROC(lambda h, m, w, l: HTTRANSPARENT if m == WM_NCHITTEST
+                              else user32.DefWindowProcW(h, m, w, l))}
 
 
 class Covers:
-    """Runs the cover windows on their own thread. Thread-safe API for the Tk thread."""
+    """Runs the cover windows on their own thread. Thread-safe API for the Tk thread.
 
-    def __init__(self):
+    decide(title, exe): is a browser window with this tab title private? Asked here when the
+    title of a watched window changes, so a private tab is covered on the next frame."""
+
+    STALE = 1.5                     # no sign of life from the worker for this long: trust nothing
+
+    def __init__(self, decide=None):
         self._lock = threading.Lock()
-        self._wanted = {}           # target hwnd -> list of (x, y, w, h) panel rects
+        self._decide = decide
+        self._wanted = frozenset()  # target hwnds
+        self._hole = None           # (x, y, w, h) left open, or None
+        self._watch = {}            # hwnd -> (title, exe) of browser windows not private so far
+        self._ok = frozenset()      # target hwnds that really are covered
+        self._beat = time.perf_counter()
         self._live = False
         self._covers = {}           # target hwnd -> _Cover (owned by the worker thread)
         self._info = {}             # target hwnd -> copy showing, snapshot for the Tk thread
@@ -340,12 +415,25 @@ class Covers:
         self._thread.start()
 
     # ---- called from the Tk thread
-    def cover(self, wanted, live):
-        """wanted: {target hwnd: [panel rects]}. Windows not in it are uncovered."""
+    def cover(self, wanted, live, hole=None, watch=None):
+        """wanted: the hwnds to cover. Windows not in it are uncovered."""
         with self._lock:
-            self._wanted = dict(wanted)
+            self._wanted = frozenset(wanted)
             self._live = bool(live)
+            self._hole = hole
+            self._watch = dict(watch or {})
         self._wake.set()
+
+    def covered(self):
+        """The windows whose panels are really on screen (or that show nothing). Empty when the
+        worker has died or hangs."""
+        with self._lock:
+            if not self._thread.is_alive() or time.perf_counter() - self._beat > self.STALE:
+                return frozenset()
+            return self._ok
+
+    def alive(self):
+        return self._thread.is_alive()
 
     def hwnds(self):
         with self._lock:
@@ -362,12 +450,10 @@ class Covers:
 
     # ---- worker thread
     def _run(self):
-        self._panel_proc = WNDPROC(_panel_proc)
-        self._copy_proc = WNDPROC(lambda h, m, w, l: HTTRANSPARENT if m == WM_NCHITTEST
-                                  else user32.DefWindowProcW(h, m, w, l))
-        _GDI["brush"] = gdi32.CreateSolidBrush(PANEL_BG)
-        _GDI["font"] = gdi32.CreateFontW(-22, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
-        for cls, proc in ((PANEL_CLASS, self._panel_proc), (COPY_CLASS, self._copy_proc)):
+        if not _GDI:
+            _GDI["brush"] = gdi32.CreateSolidBrush(PANEL_BG)
+            _GDI["font"] = gdi32.CreateFontW(-22, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+        for cls, proc in _PROCS.items():
             wc = WNDCLASSW(0, proc, 0, 0, self.hinst, None, None, None, None, cls)
             user32.RegisterClassW(ctypes.byref(wc))   # fails harmlessly if already registered
         msg = wt.MSG()
@@ -379,7 +465,8 @@ class Covers:
                     user32.DispatchMessageW(ctypes.byref(msg))
                 self._wake.clear()
                 with self._lock:
-                    wanted, live = dict(self._wanted), self._live
+                    wanted, live, hole, watch = set(self._wanted), self._live, self._hole, self._watch
+                wanted.update(self._turned_private(watch))
                 for target in list(self._covers):
                     cover = self._covers[target]
                     if not cover.alive():
@@ -391,15 +478,20 @@ class Covers:
                             cover.idle_since = start
                         elif start - cover.idle_since > KEEP_HIDDEN:
                             self._covers.pop(target).destroy()
-                for target, rects in wanted.items():
+                for target in wanted:
                     cover = self._covers.get(target)
                     if cover is None:
                         if not user32.IsWindow(target):
                             continue
                         cover = self._covers[target] = _Cover(target)
                     cover.idle_since = None
-                    cover.show(rects, live, self)
+                    try:
+                        cover.show(hole, live, self)
+                    except Exception:
+                        cover.ok = False   # reported as not covered; the other windows go on
                 with self._lock:
+                    self._ok = frozenset(t for t in wanted if t in self._covers and self._covers[t].ok)
+                    self._beat = time.perf_counter()
                     self._info = {t: c.copy_showing() for t, c in self._covers.items()}
                     self._hwnds = set().union(*(c.hwnds() for c in self._covers.values())) \
                         if self._covers else set()
@@ -412,4 +504,18 @@ class Covers:
             self._covers.clear()
             with self._lock:
                 self._info = {}
+                self._ok = frozenset()
                 self._hwnds = set()
+
+    def _turned_private(self, watch):
+        """Browser windows that switched to a private tab since the Tk thread last looked."""
+        out = set()
+        for hwnd, (old, exe) in watch.items():
+            title = _title(hwnd)
+            if title and title != old:
+                try:
+                    if self._decide and self._decide(title, exe):
+                        out.add(hwnd)
+                except Exception:
+                    out.add(hwnd)          # can't tell: hide it
+        return out

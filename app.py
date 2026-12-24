@@ -1,19 +1,14 @@
 """
-Husnexa Share Shield - keeps WhatsApp (and anything else you list) blurred, all the time,
-no matter which screen-sharing or remote-access tool is running (Zoom, Google Meet, AnyDesk,
-RustDesk, FatimaDesk, or anything else).
+Husnexa Share Shield - keeps WhatsApp (and anything else you list) out of screen sharing and
+remote viewing (Zoom, Google Meet, AnyDesk, RustDesk, FatimaDesk, or anything else).
 
-Why "always blurred" instead of "auto-detect sharing and then blur": AnyDesk, RustDesk and
-similar remote-access tools give NO signal to other programs that a viewer has connected -
-there is no reliable way for this app (or any app) to know "someone is watching now" for
-those tools. Rather than guess and risk being wrong, this app keeps your chosen apps blurred
-by default at all times, and gives you one easy key (F8) to peek at them yourself whenever
-you like - press it again to blur them back. That way you are protected no matter which tool
-is used, and no matter whether this app can detect it.
+Remote-access tools give no signal to other programs that a viewer has connected, so the app
+doesn't guess: you turn Sharing Mode on (F9) before you share. While it is on, every window on
+your list has a "Private" panel over it, which viewers see, and (with Live copy on) a copy above
+that only the person at the PC sees - see mirror.py. F8 (held) shows everything, F10 one area.
 
-No code is injected into WhatsApp or any other app - that would be risky and break on every
-update, so this app never does it. It only draws a blurred panel on top of the real window,
-following it wherever it goes.
+No code is injected into WhatsApp or any other app. The app must never say "protected" when it
+isn't: what the dashboard, tray icon and toasts say comes from what is really covered.
 
 Runs in the system tray all the time and can start automatically with Windows.
 """
@@ -99,6 +94,7 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
 user32.IsWindow.argtypes = [wt.HWND]
 user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.GetWindow.restype = wt.HWND
 user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
 user32.GetParent.restype = wt.HWND
@@ -130,9 +126,13 @@ VK_F9 = 0x78
 VK_F10 = 0x79
 VK_S, VK_SNAPSHOT = 0x53, 0x2C
 VK_LWIN, VK_RWIN = 0x5B, 0x5C
-VK_SHIFT, VK_LSHIFT, VK_RSHIFT = 0x10, 0xA0, 0xA1
+VK_SHIFT = 0x10
 VK_MASK = 0xE8          # unassigned key: tapped so a swallowed Win+key doesn't open Start
 KEYEVENTF_KEYUP = 0x2
+
+
+def _key_down(vk):
+    return bool(user32.GetAsyncKeyState(vk) & 0x8000)
 
 
 def _tap_mask_key():
@@ -161,6 +161,7 @@ SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
 WH_KEYBOARD_LL = 13
 WM_KEYDOWN, WM_SYSKEYDOWN = 0x100, 0x104
 WM_KEYUP, WM_SYSKEYUP = 0x101, 0x105
+WM_QUIT = 0x12
 LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED = 0x10, 0x2
 
 # Windows per-app toast-notification AUMIDs we know how to mute while Sharing Mode is on.
@@ -204,6 +205,9 @@ user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, ctypes.c_void_p, wt
 user32.CallNextHookEx.restype = ctypes.c_long
 user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wt.WPARAM, wt.LPARAM]
 user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+user32.PeekMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]
+user32.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
+user32.PostThreadMessageW.argtypes = [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM]
 
 
 class MONITORINFO(ctypes.Structure):
@@ -226,38 +230,6 @@ def monitor_work_rect_at_cursor():
     return 0, 0, sw, sh
 
 
-def frame_rect(hwnd):
-    r = wt.RECT()
-    if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(r), ctypes.sizeof(r)) != 0:
-        user32.GetWindowRect(hwnd, ctypes.byref(r))
-    return r.left, r.top, r.right - r.left, r.bottom - r.top
-
-
-def subtract_rect(full, hole):
-    """Split `full` (x,y,w,h) into up to 4 rects that cover it minus `hole` - a picture-frame
-    mask, used to leave a hand-picked area of a blurred window uncovered (Selective Reveal)."""
-    if hole is None:
-        return [full]
-    fx, fy, fw, fh = full
-    fx2, fy2 = fx + fw, fy + fh
-    hx, hy, hw, hh = hole
-    hx2, hy2 = hx + hw, hy + hh
-    ix1, iy1 = max(fx, hx), max(fy, hy)
-    ix2, iy2 = min(fx2, hx2), min(fy2, hy2)
-    if ix1 >= ix2 or iy1 >= iy2:
-        return [full]
-    rects = []
-    if iy1 > fy:
-        rects.append((fx, fy, fw, iy1 - fy))
-    if iy2 < fy2:
-        rects.append((fx, iy2, fw, fy2 - iy2))
-    if ix1 > fx:
-        rects.append((fx, iy1, ix1 - fx, iy2 - iy1))
-    if ix2 < fx2:
-        rects.append((ix2, iy1, fx2 - ix2, iy2 - iy1))
-    return rects
-
-
 def _title(hwnd):
     n = user32.GetWindowTextLengthW(hwnd)
     if n <= 0:
@@ -267,23 +239,25 @@ def _title(hwnd):
     return buf.value
 
 
-_exe_cache = {}
+_exe_cache = {}      # (hwnd, pid) -> (program name, when to ask again or None)
 
 
 def _exe_name(hwnd):
+    """The program a window belongs to. Remembered per window, not per process id alone: Windows
+    gives the id of a closed program to a new one, and WhatsApp must not be taken for it."""
     import psutil
     pid = wt.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    pid = pid.value
-    name = _exe_cache.get(pid)
-    if name is None:
+    key = (hwnd, pid.value)
+    name, again = _exe_cache.get(key, (None, 0))
+    if name is None or (again is not None and time.monotonic() >= again):
         try:
-            name = psutil.Process(pid).name()
+            name, again = psutil.Process(pid.value).name(), None
         except Exception:
             name = ""
-        _exe_cache[pid] = name
-        if len(_exe_cache) > 2000:
-            _exe_cache.clear()
+        if not name:
+            again = time.monotonic() + 1      # couldn't tell: ask again soon, never settle for it
+        _exe_cache[key] = (name, again)
     return name
 
 
@@ -303,6 +277,9 @@ def list_windows(skip):
         return True
 
     user32.EnumWindows(EnumWindowsProc(cb), 0)
+    seen = {w[0] for w in out}
+    for key in [k for k in _exe_cache if k[0] not in seen]:
+        del _exe_cache[key]                   # window gone: its handle may be reused as well
     return out
 
 
@@ -332,25 +309,62 @@ def is_private(cfg, title, exe):
 
 # ------------------------------------------------------------------ settings
 
+def _read_settings(path):
+    # utf-8-sig tolerates a BOM (e.g. if the file was hand-edited by a tool that writes one)
+    with open(path, "r", encoding="utf-8-sig") as f:
+        saved = json.load(f)
+    if not isinstance(saved, dict):
+        raise ValueError("not a settings file")
+    return saved
+
+
+def _clean_settings(saved):
+    """`saved` without values of the wrong kind (a damaged or hand-edited file). One such value
+    would otherwise stop every window from being hidden."""
+    out = {}
+    for key, value in saved.items():
+        if key == "muted_notifications":
+            if isinstance(value, dict):
+                out[key] = {k: v for k, v in value.items() if isinstance(v, int)}
+            continue
+        default = DEFAULTS.get(key)
+        if isinstance(default, list):
+            if isinstance(value, list):
+                out[key] = [v for v in value if isinstance(v, str)]
+        elif key not in DEFAULTS or type(value) is type(default):
+            out[key] = value
+    return out
+
+
 def load_settings():
+    """The saved settings; from the backup copy if the file is damaged. "settings_problem" (not
+    saved) tells the app to warn the user when something was lost."""
     cfg = json.loads(json.dumps(DEFAULTS))
     cfg["whatsapp_split"] = True
-    try:
-        # utf-8-sig tolerates a BOM (e.g. if the file was ever hand-edited by a tool that writes
-        # one) - with plain "utf-8", json.load() raises on a BOM and this whole block is silently
-        # skipped, quietly resetting every saved setting (including sharing_mode) back to defaults.
-        with open(SETTINGS_PATH, "r", encoding="utf-8-sig") as f:
-            saved = json.load(f)
-        cfg.update(saved)
-        if "presets" not in saved and ("private_processes" in saved or "private_title_keywords" in saved):
-            _move_to_presets(cfg)
-        # WhatsApp Beta and Business got their own ticks; they used to be hidden under "WhatsApp".
-        if "presets" in saved and "whatsapp_split" not in saved and "WhatsApp" in cfg["presets"]:
-            for name in ("WhatsApp Business", "WhatsApp Beta"):
-                if name not in cfg["presets"]:
-                    cfg["presets"].insert(cfg["presets"].index("WhatsApp") + 1, name)
-    except Exception:
-        pass
+    raw, problem = None, False
+    for path in (SETTINGS_PATH, SETTINGS_PATH + ".bak"):
+        try:
+            raw = _read_settings(path)
+            break
+        except FileNotFoundError:
+            if path == SETTINGS_PATH:
+                return cfg                    # first start
+        except Exception:
+            problem = path == SETTINGS_PATH
+    if raw is None:
+        cfg["settings_problem"] = True
+        return cfg
+    saved = _clean_settings(raw)
+    if problem or saved != raw:
+        cfg["settings_problem"] = True
+    cfg.update(saved)
+    if "presets" not in raw and ("private_processes" in saved or "private_title_keywords" in saved):
+        _move_to_presets(cfg)
+    # WhatsApp Beta and Business got their own ticks; they used to be hidden under "WhatsApp".
+    if "presets" in saved and "whatsapp_split" not in saved and "WhatsApp" in cfg["presets"]:
+        for name in ("WhatsApp Business", "WhatsApp Beta"):
+            if name not in cfg["presets"]:
+                cfg["presets"].insert(cfg["presets"].index("WhatsApp") + 1, name)
     return cfg
 
 
@@ -369,10 +383,17 @@ def _move_to_presets(cfg):
 
 
 def save_settings(cfg):
+    """Written to a new file that then replaces the old one, so a crash or power cut halfway
+    never leaves half a file. A second copy is kept for load_settings()."""
+    text = json.dumps({k: v for k, v in cfg.items() if k != "settings_problem"}, indent=2)
     try:
         os.makedirs(APP_DIR, exist_ok=True)
-        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2)
+        for path in (SETTINGS_PATH, SETTINGS_PATH + ".bak"):
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(path + ".tmp", path)
     except Exception:
         pass
 
@@ -386,6 +407,7 @@ def _version_tuple(v):
     return tuple(out)
 
 
+PROBLEM_AFTER = 0.7                     # seconds a private window may stay uncovered before the alarm
 UPDATE_RECHECK = 6 * 3600               # seconds between checks once one has succeeded
 UPDATE_RETRY = (60, 300, 900, 1800)     # waits after 1, 2, 3, 4+ failed checks in a row
 
@@ -475,8 +497,13 @@ class Shield:
         self.root = root
         self.skip = set()          # our own window handles - never touch/blur these
         self.paused = False        # F8 toggles this: True = show everything normally (peek)
-        self.covered = 0
-        self._hook = None
+        self._peek_held = False    # peeking because F8 is held down (not from the button or tray)
+        self._peek_seen = False    # ...and Windows confirmed the key is down
+        self.covered = 0           # private windows whose panel really is on screen
+        self.problem = False       # a private window is open that could not be covered
+        self._missing_since = None
+        self._hook_thread = None   # listens for the hotkeys, see install_hotkeys()
+        self._hook_tid = 0
         self._hook_cb = None       # keep the ctypes callback alive (GC would crash the hook)
         self._keys_down = set()    # physical keys currently held - stops auto-repeat re-firing
         # Actions queued by the keyboard hook, the tray menu thread and the "show window" event
@@ -506,7 +533,22 @@ class Shield:
         if self.cfg.get("sharing_mode", False) or self._muted_notifications:
             self._apply_notification_mute(self.cfg.get("sharing_mode", False))
 
+    def protecting(self):
+        """Sharing Mode is on and the shield is not switched off."""
+        return bool(self.cfg["enabled"] and self.cfg.get("sharing_mode", False))
+
+    def toggle_enabled(self):
+        self.cfg["enabled"] = not self.cfg["enabled"]
+        save_settings(self.cfg)
+        self._update_tray()
+
     def toggle_sharing_mode(self):
+        if not self.cfg["enabled"]:
+            # Nothing would be hidden, so never answer F9 with "ON".
+            self.show_toast("NOT protected - the shield is switched off. Switch it on in Share Shield first.",
+                            RED, 5000)
+            self._update_tray()
+            return
         self.cfg["sharing_mode"] = not self.cfg.get("sharing_mode", False)
         self.paused = False
         self.reveal_rect = None
@@ -517,7 +559,7 @@ class Shield:
                          GREEN if on else MUTED2)
         self._update_tray()
 
-    def show_toast(self, text, color):
+    def show_toast(self, text, color, ms=1500):
         """A small corner notification near the tray clock, gone on its own - so F9 always
         gives you an immediate, obvious yes/no answer about whether it actually toggled."""
         import tkinter as tk
@@ -526,22 +568,31 @@ class Shield:
         win.overrideredirect(True)
         win.attributes("-topmost", True)
         win.configure(bg=CARD)
-        w, h = 250, 56
+        w = 250 if len(text) <= 50 else 360
+        label = tk.Label(win, text=text, bg=CARD, fg=color, font=("Segoe UI", 11, "bold"),
+                         wraplength=w - 20, justify="center")
+        label.pack(expand=True, fill="both", padx=6, pady=6)
+        h = max(56, label.winfo_reqheight() + 12)     # room for every line of a longer message
         win.geometry(f"{w}x{h}+{mx + mw - w - 16}+{my + mh - h - 16}")
-        tk.Label(win, text=text, bg=CARD, fg=color, font=("Segoe UI", 11, "bold"),
-                 wraplength=w - 20, justify="center").pack(expand=True, fill="both", padx=6, pady=6)
-        win.after(1500, win.destroy)
+        win.after(ms, win.destroy)
 
     def _update_tray(self):
         if self.tray is None:
             return
         try:
             from icon import make_image
-            on = self.cfg.get("sharing_mode", False)
+            on = self.protecting() and not self.problem
             self.tray.icon = make_image(64, badge=("on" if on else "off"))
-            self.tray.title = f"{APP_NAME} - {'Sharing Mode ON' if on else 'Sharing Mode off'}"
+            self.tray.title = f"{APP_NAME} - {self.tray_state()}"
         except Exception:
             pass
+
+    def tray_state(self):
+        if not self.cfg["enabled"]:
+            return "shield switched off"
+        if not self.protecting():
+            return "Sharing Mode off"
+        return "NOT fully protected" if self.problem else "Sharing Mode ON"
 
     def _apply_notification_mute(self, mute):
         if mute:
@@ -559,14 +610,26 @@ class Shield:
 
     def toggle_peek(self):
         self.paused = not self.paused
+        self._peek_held = False
         if self.paused:
             self.reveal_rect = None   # full peek shows everything - a partial hole is redundant
 
     def _set_peek(self, on):
         """F8 is hold-to-peek on the physical keyboard: visible only while actually held down."""
         self.paused = on
+        self._peek_held = on
+        self._peek_seen = False
         if on:
             self.reveal_rect = None
+
+    def _check_peek_key(self):
+        """Let go of a peek whose key-up never reached the hook: Windows doesn't report keys
+        released on the lock screen (F8 held, then Win+L), and the peek must not stay on."""
+        if self.paused and self._peek_held:
+            if _key_down(VK_F8):
+                self._peek_seen = True
+            elif self._peek_seen:
+                self._set_peek(False)
 
     def toggle_reveal_select(self):
         if self.reveal_rect is not None:
@@ -688,6 +751,11 @@ class Shield:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def can_install_update(self):
+        """Installing restarts the app, which uncovers everything for a moment - never while the
+        user may be sharing."""
+        return not self.protecting()
+
     def finish_update(self):
         """Tk thread, once the installer is downloaded: undo everything this app changed (muted
         notifications, blur panels, live copies) before the installer stops it, start the
@@ -712,13 +780,10 @@ class Shield:
             self.covers = None
 
     def install_hotkeys(self):
-        # IMPORTANT: a low-level keyboard hook callback runs re-entrantly, nested inside
-        # whatever Win32 call the Tk event loop is making on this same thread at that instant
-        # (Tcl's notifier calls PeekMessage internally). Calling ANYTHING Tkinter/Tcl-related
-        # from here - even root.after() itself, which still touches Tcl's C API immediately -
-        # risks corrupting Tcl's state and crashing the app on a real physical keypress. So
-        # this callback only ever touches plain Python objects (a list, a set) - never Tk.
-        # The actual toggling happens later, safely, from tick_loop() draining self._pending.
+        # The hook lives on its own thread that does nothing else. Windows silently removes a hook
+        # that answers too slowly, and on the Tk thread a screenshot could hold it up; F9 would
+        # then stop working without a word. The callback must never touch Tk: it only notes keys
+        # and queues actions, which tick_loop() runs later on the Tk thread.
         def proc(nCode, wParam, lParam):
             if nCode == 0 and wParam in (WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP):
                 info = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
@@ -752,8 +817,27 @@ class Shield:
             return user32.CallNextHookEx(None, nCode, wParam, lParam)
 
         self._hook_cb = HOOKPROC(proc)
-        self._hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._hook_cb, None, 0)
-        self.hook_ok = bool(self._hook)
+        ready = threading.Event()
+
+        def listen():
+            msg = wt.MSG()
+            user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)   # creates the message queue
+            self._hook_tid = kernel32.GetCurrentThreadId()
+            hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._hook_cb, None, 0)
+            self.hook_ok = bool(hook)
+            ready.set()
+            if not hook:
+                return
+            try:
+                while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                    pass                    # the hook is called from inside GetMessage
+            finally:
+                self.hook_ok = False
+                user32.UnhookWindowsHookEx(hook)
+
+        self._hook_thread = threading.Thread(target=listen, name="hotkeys", daemon=True)
+        self._hook_thread.start()
+        ready.wait(5)
 
     def _is_snip_key(self, vk):
         """Win+Shift+S or Print Screen, while the shield is actually hiding something."""
@@ -761,9 +845,8 @@ class Shield:
             return False
         if vk == VK_SNAPSHOT:
             return True
-        k = self._keys_down
-        return (vk == VK_S and bool(k & {VK_LWIN, VK_RWIN})
-                and bool(k & {VK_SHIFT, VK_LSHIFT, VK_RSHIFT}))
+        # Asked from Windows, not from _keys_down: after Win+L the hook never sees Win go up.
+        return vk == VK_S and (_key_down(VK_LWIN) or _key_down(VK_RWIN)) and _key_down(VK_SHIFT)
 
     def start_snip(self):
         """Tk thread: take the picture (hidden windows included, see snip.py) and open the snip
@@ -775,22 +858,42 @@ class Shield:
             import snip
             targets = [h for h, t, e, m in list_windows(self.skip)
                        if not m and is_private(self.cfg, t, e)]
+            private = snip.visible_rects(targets)
             shot, origin = snip.grab(targets)
         except Exception:
             self._snipping = False
             self.show_toast("Couldn't take the screenshot", AMBER)
             return
 
-        def done(img):
+        def done(img, box=None):
             self._snipping = False
             if img is None:
                 return
+            # Remote-control apps pass the clipboard on to the viewer. A picture that shows a
+            # hidden window must not get out that way.
+            shows_private = snip.overlaps(box, origin, private)
+            tool = snip.remote_tool_running() if shows_private else None
             try:
-                snip.to_clipboard(img)
-                snip.save(img)
-                self.show_toast("Screenshot copied - also saved in Pictures\\Screenshots", GREEN)
+                copied = not tool and snip.to_clipboard(img, stay_here=shows_private)
             except Exception:
-                self.show_toast("Couldn't save the screenshot", AMBER)
+                copied = False
+            try:
+                snip.save(img)
+                saved = True
+            except Exception:
+                saved = False
+            where = "Pictures\\Screenshots"
+            if tool:
+                self.show_toast(f"Saved in {where}. Not copied: {tool} is running and could pass the "
+                                "clipboard to the viewer." if saved else "Couldn't save the screenshot", AMBER, 5000)
+            elif copied and saved:
+                self.show_toast(f"Screenshot copied - also saved in {where}", GREEN)
+            elif saved:
+                self.show_toast(f"Saved in {where}, but couldn't copy it", AMBER, 3000)
+            elif copied:
+                self.show_toast("Screenshot copied, but couldn't save the file", AMBER, 3000)
+            else:
+                self.show_toast("Couldn't save the screenshot", AMBER, 3000)
 
         try:
             snip.open_overlay(self.root, shot, origin, done)
@@ -798,9 +901,10 @@ class Shield:
             self._snipping = False
 
     def remove_hotkeys(self):
-        if self._hook:
-            user32.UnhookWindowsHookEx(self._hook)
-            self._hook = None
+        if self._hook_thread and self._hook_thread.is_alive():
+            user32.PostThreadMessageW(self._hook_tid, WM_QUIT, 0, 0)
+            self._hook_thread.join(2)
+        self._hook_thread = None
 
     def run_pending_hotkey_actions(self):
         """Called from tick_loop (main thread, outside any hook) - safe to touch Tk here."""
@@ -822,6 +926,8 @@ class Shield:
                     self.toggle_reveal_select()
                 elif action == "snip":
                     self.start_snip()
+                elif action == "toggle_enabled":
+                    self.toggle_enabled()
                 elif action == "show":
                     self.root.deiconify()
                     self.root.lift()
@@ -837,37 +943,67 @@ class Shield:
             except Exception:
                 pass
 
+    def _report_missing(self, missing, now=None):
+        """missing: a private window is open but not covered. New covers take a frame or two, so
+        only a gap that stays is a problem; then say so everywhere, loudly."""
+        now = time.monotonic() if now is None else now
+        if not missing:
+            self._missing_since = None
+        elif self._missing_since is None:
+            self._missing_since = now
+        problem = bool(missing) and now - self._missing_since >= PROBLEM_AFTER
+        if problem != self.problem:
+            self.problem = problem
+            self._update_tray()
+            if problem:
+                self.show_toast("NOT fully protected - a private app could not be hidden. "
+                                "Stop sharing or close it.", RED, 6000)
+
+    def safe_tick(self):
+        """tick(), and an honest status if it fails."""
+        try:
+            self.tick()
+        except Exception:
+            self.covered = self.live_showing = 0
+            self._report_missing(self.protecting() and not self.paused)
+
     def tick(self):
         if self.closing:
             return
-        active = self.cfg["enabled"] and self.cfg.get("sharing_mode", False) and not self.paused
+        self._check_peek_key()
+        active = self.protecting() and not self.paused
 
         if not active:
             # Nothing to protect right now - skip the EnumWindows pass entirely rather than
             # running it every 50ms for no reason, which matters since this runs all day.
             if self.covers:
-                self.covers.cover({}, False)
+                self.covers.cover((), False)
             self.covered = 0
             self.live_showing = 0
+            self._report_missing(False)
             return
 
         # Each private window gets a "Private" panel (what screen sharing sees) and, with live
         # copy on, a copy only the person at the PC sees. Both are owned by the window, so
         # Windows raises them together with it. See mirror.py.
-        if self.covers is None:
+        if self.covers is None or not self.covers.alive():
             from mirror import Covers
-            self.covers = Covers()
-        wanted = {}
+            self.covers = Covers(lambda title, exe: is_private(self.cfg, title, exe))
+        browsers = {p.lower() for p in self.cfg["browser_processes"]}
+        wanted, on_screen, watch = set(), set(), {}
         for hwnd, title, exe, minimized in list_windows(self.skip):
-            if minimized or not is_private(self.cfg, title, exe):
-                continue
-            full = frame_rect(hwnd)
-            if full[2] >= 4 and full[3] >= 4:
-                wanted[hwnd] = subtract_rect(full, self.reveal_rect)
+            if is_private(self.cfg, title, exe):
+                wanted.add(hwnd)       # minimized ones too, so they are covered as they come back
+                if not minimized:
+                    on_screen.add(hwnd)
+            elif exe.lower() in browsers:
+                watch[hwnd] = (title, exe)
         live = self.cfg.get("capture_exclude", False)
-        self.covers.cover(wanted, live)
+        done = self.covers.covered()
+        self.covers.cover(wanted, live, self.reveal_rect, watch)
         self.live_showing = self.covers.copies_showing() if live else 0
-        self.covered = len(wanted)
+        self.covered = len(on_screen & done)
+        self._report_missing(bool(on_screen - done))
 
 
 # ------------------------------------------------------------------ UI
@@ -1286,11 +1422,6 @@ def _build(tk, root, shield, ui, sc, icon_font, rebuild):
         tk.Label(parent, text=text, bg=BG, fg=MUTED, font=("Segoe UI", 9, "bold"), anchor="w").pack(
             fill="x", padx=PAD, pady=(px(10), px(6)))
 
-    def toggle_enabled():
-        shield.cfg["enabled"] = not shield.cfg["enabled"]
-        save_settings(shield.cfg)
-        shield._update_tray()
-
     def toggle_capture_exclude():
         shield.cfg["capture_exclude"] = not shield.cfg.get("capture_exclude", False)
         save_settings(shield.cfg)
@@ -1310,7 +1441,7 @@ def _build(tk, root, shield, ui, sc, icon_font, rebuild):
 
     def main_action():
         if not shield.cfg["enabled"]:
-            toggle_enabled()
+            shield.toggle_enabled()
         else:
             shield.toggle_sharing_mode()
 
@@ -1536,8 +1667,8 @@ def _build(tk, root, shield, ui, sc, icon_font, rebuild):
 
     section(sets, "General")
     toggle_row(sets, "Start with Windows", startup_enabled, lambda: set_startup(not startup_enabled()))
-    toggle_row(sets, "Shield switched on", lambda: shield.cfg["enabled"], toggle_enabled,
-               note="Keep this on. When it is off nothing is ever hidden and F9 does nothing.")
+    toggle_row(sets, "Shield switched on", lambda: shield.cfg["enabled"], shield.toggle_enabled,
+               note="Keep this on. When it is off nothing is hidden and F9 only warns you.")
     section(sets, "Updates")
     up = card(sets)
     tk.Label(up, text=f"Version {VERSION}", bg=CARD, fg=TEXT, font=("Segoe UI", 10)).pack(
@@ -1586,11 +1717,14 @@ def _build(tk, root, shield, ui, sc, icon_font, rebuild):
         if not shield.hook_ok:
             color, title, detail = RED, "Hotkeys unavailable", "F8/F9/F10 won't respond - restart the app"
         elif not shield.cfg["enabled"]:
-            color, title, detail = RED, "Shield switched off", "Nothing is hidden and F9 does nothing"
+            color, title, detail = RED, "Shield switched off", "Nothing is hidden - switch it on in Settings"
         elif not sharing:
             color, title, detail = MUTED2, "Sharing Mode is off", "Press F9 or the button before you share"
         elif shield.paused:
             color, title, detail = AMBER, "Peeking", "Visible to you and anyone sharing"
+        elif shield.problem:
+            color, title, detail = RED, "NOT fully protected", ("A private app could not be hidden - stop sharing "
+                                                                "or close it, then restart Share Shield")
         elif shield.reveal_rect is not None:
             color, title, detail = AMBER, "Showing a selected area", "Press F10 again to cover it"
         elif shield.cfg.get("capture_exclude", False) and shield.covers and shield.covers.supported is False:
@@ -1629,11 +1763,14 @@ def _build(tk, root, shield, ui, sc, icon_font, rebuild):
         if shield.update_info:
             tag = shield.update_info[0]
             state = shield.update_state
-            if state and state[0] == "ready":
+            waiting = bool(state and state[0] == "ready" and not shield.can_install_update())
+            if state and state[0] == "ready" and not waiting:
                 shield.finish_update()
                 state = shield.update_state
             if state and state[0] == "downloading":
                 text, btn = f"Downloading {tag}...  {int(state[1] * 100)}%", None
+            elif waiting:
+                text, btn = f"{tag} is downloaded - it installs when you turn Sharing Mode off", None
             elif state and state[0] in ("ready", "installing"):
                 text, btn = f"Installing {tag} - the app will restart", None
             elif state and state[0] == "failed":
@@ -1693,8 +1830,7 @@ def start_tray(shield, root):
                          checked=lambda item: shield.paused),
         pystray.MenuItem("Selective Reveal  (F10)", lambda *_: shield._pending.put("reveal"),
                          checked=lambda item: shield.reveal_rect is not None),
-        pystray.MenuItem("Shield switched on", lambda *_: (shield.cfg.__setitem__("enabled", not shield.cfg["enabled"]),
-                                                save_settings(shield.cfg)),
+        pystray.MenuItem("Shield switched on", lambda *_: shield._pending.put("toggle_enabled"),
                          checked=lambda item: shield.cfg["enabled"]),
         pystray.MenuItem("Start with Windows", lambda *_: set_startup(not startup_enabled()),
                          checked=lambda item: startup_enabled()),
@@ -1703,9 +1839,8 @@ def start_tray(shield, root):
                          lambda *_: shield._pending.put("update" if shield.update_info else "check_update")),
         pystray.MenuItem("Quit", quit_app),
     )
-    on = shield.cfg.get("sharing_mode", False)
-    tray = pystray.Icon(APP_ID, make_image(64, badge=("on" if on else "off")),
-                        f"{APP_NAME} - {'Sharing Mode ON' if on else 'Sharing Mode off'}", menu)
+    tray = pystray.Icon(APP_ID, make_image(64, badge=("on" if shield.protecting() else "off")),
+                        f"{APP_NAME} - {shield.tray_state()}", menu)
     tray.run_detached()
     return tray
 
@@ -1720,12 +1855,31 @@ def single_instance():
     return True, ev
 
 
+def restore_notifications():
+    """Turn on again what Sharing Mode muted and a stopped app could not undo."""
+    cfg = load_settings()
+    for aumid, prev in cfg.get("muted_notifications", {}).items():
+        set_app_notifications(aumid, enabled=bool(prev))
+    if cfg.get("muted_notifications"):
+        cfg["muted_notifications"] = {}
+        save_settings(cfg)
+
+
+def remove_files_command(exe):
+    """Deletes what the installer put there and then the folder only if it is empty: the folder
+    may be one the user chose, with other things in it."""
+    d = os.path.dirname(exe)
+    return (f'cmd /c ping -n 3 127.0.0.1 >nul & del /q "{exe}" & '
+            f'rmdir /s /q "{os.path.join(d, "_internal")}" & rmdir "{d}"')
+
+
 def uninstall():
     import shutil
     import winreg
     if getattr(sys, "frozen", False):
         subprocess.run(["taskkill", "/F", "/IM", os.path.basename(sys.executable), "/FI", f"PID ne {os.getpid()}"],
                        capture_output=True, creationflags=0x08000000)
+    restore_notifications()
     set_startup(False)
     try:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
@@ -1746,8 +1900,9 @@ def uninstall():
     if "--silent" not in sys.argv:
         ctypes.windll.user32.MessageBoxW(None, f"{APP_NAME} has been removed.", f"{APP_NAME} - Uninstall", 0x40)
     if getattr(sys, "frozen", False):
-        d = os.path.dirname(sys.executable)
-        subprocess.Popen(f'cmd /c ping -n 3 127.0.0.1 >nul & rmdir /s /q "{d}"', shell=True, creationflags=0x08000000)
+        # not started from inside the folder, or Windows would keep the empty folder
+        subprocess.Popen(remove_files_command(sys.executable), shell=True, creationflags=0x08000000,
+                         cwd=os.environ.get("SystemRoot"))
 
 
 def main():
@@ -1772,6 +1927,10 @@ def main():
     tray = start_tray(shield, root)
     shield.tray = tray
     shield._update_tray()
+    if shield.cfg.pop("settings_problem", False):
+        save_settings(shield.cfg)
+        root.after(1500, lambda: shield.show_toast(
+            "The settings file was damaged. Check that every app you want hidden is still switched on.", RED, 8000))
 
     def watch_show_event():
         while True:
@@ -1788,7 +1947,8 @@ def main():
                      args=(shield.set_update, stop)).start()
     # A minute after start, delete installers an earlier update left in TEMP (the one that just
     # installed this version has exited by then).
-    threading.Thread(target=lambda: stop.wait(60) or updater.cleanup_downloads(), daemon=True).start()
+    threading.Thread(target=lambda: stop.wait(60) or shield.update_state
+                     or updater.cleanup_downloads(), daemon=True).start()
 
     # tick() runs on the SAME thread as root.mainloop(), scheduled via root.after() - Tcl/Tk is
     # not thread-safe. The cover windows themselves live on mirror.Covers' own thread and never
@@ -1799,9 +1959,9 @@ def main():
         try:
             if shield.run_pending_hotkey_actions():
                 return   # "quit" destroyed the root window - mainloop is ending
-            shield.tick()
         except Exception:
             pass
+        shield.safe_tick()
         root.after(50, tick_loop)
 
     root.after(50, tick_loop)

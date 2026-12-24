@@ -31,6 +31,8 @@ user32.PrintWindow.restype = wt.BOOL
 user32.SetWindowDisplayAffinity.argtypes = [wt.HWND, wt.DWORD]
 user32.SetWindowDisplayAffinity.restype = wt.BOOL
 user32.OpenClipboard.argtypes = [wt.HWND]
+user32.RegisterClipboardFormatW.argtypes = [wt.LPCWSTR]
+user32.RegisterClipboardFormatW.restype = wt.UINT
 user32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
 user32.SetClipboardData.restype = wt.HANDLE
 gdi32.CreateCompatibleDC.argtypes = [wt.HDC]
@@ -152,16 +154,64 @@ def grab(targets):
     return shot, (ox, oy)
 
 
-def to_clipboard(img):
-    """Puts the picture on the clipboard, like Win+Shift+S does."""
+def visible_rects(targets):
+    """Where these windows are on screen now: [(left, top, right, bottom)]."""
+    return [r for r in (_rect(h, True) for h in targets) if r]
+
+
+def overlaps(box, origin, rects):
+    """Does the picture part `box` (None = all of it) touch one of the screen `rects`?"""
+    if box is None:
+        return bool(rects)
+    l, t, r, b = box[0] + origin[0], box[1] + origin[1], box[2] + origin[0], box[3] + origin[1]
+    return any(l < x1 and r > x0 and t < y1 and b > y0 for x0, y0, x1, y1 in rects)
+
+
+# Remote-control apps that share the clipboard with the other side: start of the program name.
+REMOTE_TOOLS = (("anydesk", "AnyDesk"), ("rustdesk", "RustDesk"), ("fatimadesk", "FatimaDesk"),
+                ("fatima desk", "FatimaDesk"), ("teamviewer", "TeamViewer"), ("hoptodesk", "HopToDesk"),
+                ("ultraviewer", "UltraViewer"), ("supremo", "Supremo"), ("srserver", "Splashtop"),
+                ("srmanager", "Splashtop"), ("parsecd", "Parsec"), ("remoting_host", "Chrome Remote Desktop"),
+                ("rdpclip", "Remote Desktop"), ("quickassist", "Quick Assist"), ("msra", "Remote Assistance"),
+                ("tvnserver", "TightVNC"), ("winvnc", "VNC"), ("vncserver", "VNC"), ("dwagent", "DWService"),
+                ("awesun", "AweSun"), ("aweray", "AweSun"), ("screenconnect", "ScreenConnect"),
+                ("zohoassist", "Zoho Assist"), ("getscreen", "Getscreen"))
+
+
+def remote_tool_running(names=None):
+    """The name of a running remote-control app, or None. If that can't be checked, assume one."""
+    try:
+        if names is None:
+            import psutil
+            names = [p.info["name"] for p in psutil.process_iter(["name"])]
+        for n in names:
+            for start, label in REMOTE_TOOLS:
+                if (n or "").lower().startswith(start):
+                    return label
+        return None
+    except Exception:
+        return "a remote-control app"
+
+
+def _global(data):
+    """Memory the clipboard takes over, holding `data`; 0 if there is none."""
+    h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+    if h:
+        ctypes.memmove(kernel32.GlobalLock(h), data, len(data))
+        kernel32.GlobalUnlock(h)
+    return h
+
+
+def to_clipboard(img, stay_here=False):
+    """Puts the picture on the clipboard, like Win+Shift+S does. True if it is there.
+    stay_here: Windows must not sync it to the user's other devices or keep it in its history."""
     import io
     buf = io.BytesIO()
     img.convert("RGB").save(buf, "BMP")
     data = buf.getvalue()[14:]           # a DIB is a BMP file without its 14-byte file header
-    h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
-    p = kernel32.GlobalLock(h)
-    ctypes.memmove(p, data, len(data))
-    kernel32.GlobalUnlock(h)
+    h = _global(data)
+    if not h:
+        return False
     for _ in range(10):                  # another program may hold the clipboard for a moment
         if user32.OpenClipboard(None):
             break
@@ -171,6 +221,11 @@ def to_clipboard(img):
         return False
     try:
         user32.EmptyClipboard()
+        if stay_here:
+            for name in ("CanUploadToCloudClipboard", "CanIncludeInClipboardHistory"):
+                flag = _global(bytes(4))         # DWORD 0 = no
+                if flag and not user32.SetClipboardData(user32.RegisterClipboardFormatW(name), flag):
+                    kernel32.GlobalFree(flag)
         if not user32.SetClipboardData(CF_DIB, h):
             kernel32.GlobalFree(h)
             return False
@@ -210,7 +265,7 @@ def save(img):
 def open_overlay(root, shot, origin, done):
     """Full-screen snip overlay showing the picture, dimmed; drag a box (or click once for the
     whole screen, Esc to cancel). The overlay is excluded from capture, so a screen share never
-    shows it. Calls done(image or None)."""
+    shows it. Calls done(image or None, (left, top, right, bottom) of it in `shot`)."""
     import tkinter as tk
     from PIL import Image, ImageTk
     ox, oy = origin
@@ -240,7 +295,7 @@ def open_overlay(root, shot, origin, done):
                     bg="#1d2026", fg="white", font=("Segoe UI", 10), padx=12, pady=6)
     hint.place(x=pt.x - ox, y=max(pt.y - oy - 300, 24), anchor="n")
 
-    def finish(img):
+    def finish(img, box=None):
         if st["over"]:
             return
         st["over"] = True
@@ -248,7 +303,7 @@ def open_overlay(root, shot, origin, done):
             win.destroy()
         except Exception:
             pass
-        done(img)
+        done(img, box)
 
     def redraw():
         st["pending"] = None
@@ -283,7 +338,8 @@ def open_overlay(root, shot, origin, done):
             finish(shot)                  # a click: the whole screen
             return
         l, t, r, b = min(x0, e.x), min(y0, e.y), max(x0, e.x), max(y0, e.y)
-        finish(shot.crop((max(l, 0), max(t, 0), min(r, W), min(b, H))))
+        box = (max(l, 0), max(t, 0), min(r, W), min(b, H))
+        finish(shot.crop(box), box)
 
     canvas.bind("<ButtonPress-1>", on_down)
     canvas.bind("<B1-Motion>", on_drag)
