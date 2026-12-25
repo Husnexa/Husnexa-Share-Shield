@@ -6,7 +6,7 @@ is treated as a security problem.
 **Supported version:** the [latest release](https://github.com/Husnexa/Husnexa-Share-Shield/releases/latest).
 
 **To report a problem:** if describing it in public could put other users at risk, contact the
-maker through [husnexa.pk](https://husnexa.pk) first. For everything else, open an
+maker at [support@husnexa.pk](mailto:support@husnexa.pk) first. For everything else, open an
 [issue](https://github.com/Husnexa/Husnexa-Share-Shield/issues). Please don't include screenshots
 of private content.
 

@@ -77,7 +77,7 @@ Share Shield lists your top-level windows and finds the ones that match your lis
 
 ## Support
 
-Questions, problems or ideas: visit **[husnexa.pk](https://husnexa.pk)** or [open an issue](https://github.com/Husnexa/Husnexa-Share-Shield/issues).
+Questions, problems or ideas: email **[support@husnexa.pk](mailto:support@husnexa.pk)** or [open an issue](https://github.com/Husnexa/Husnexa-Share-Shield/issues).
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and [CONTRIBUTING.md](CONTRIBUTING.md) if you want to help.
 
