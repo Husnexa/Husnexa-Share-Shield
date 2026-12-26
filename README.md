@@ -91,4 +91,4 @@ App logos in `logos/` come from [Simple Icons](https://simpleicons.org) (CC0). T
 
 ---
 
-Made by **M.Husnan**
+Made by **M. Husnan**
